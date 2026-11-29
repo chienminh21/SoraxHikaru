@@ -141,6 +141,39 @@ if type(GG.Themes) == "table" then
     end
 end
 
+-- Themes saved by the theme editor: <FolderName>/themes/<name>.json with { Colors = { Key = { r, g, b } } }
+local THEME_FOLDER = FOLDER_NAME .. "/themes"
+
+-- colors: { Key = { r, g, b } }. Unknown keys and bad values are ignored; missing colors come from the Dark theme.
+local function themeFromColors(colors)
+    local definition = {}
+    for key, rgb in pairs(colors) do
+        if THEME_KEYS[key] and type(rgb) == "table" and tonumber(rgb[1]) and tonumber(rgb[2]) and tonumber(rgb[3]) then
+            definition[key] = Color3.fromRGB(math.clamp(tonumber(rgb[1]), 0, 255), math.clamp(tonumber(rgb[2]), 0, 255), math.clamp(tonumber(rgb[3]), 0, 255))
+        end
+    end
+    return buildTheme(definition)
+end
+
+local function loadSavedThemes()
+    if not (listfiles and isfolder and readfile and isfolder(THEME_FOLDER)) then
+        return
+    end
+
+    for _, path in ipairs(listfiles(THEME_FOLDER)) do
+        local name = string.match(path, "([^/\\]+)%.json$")
+        if name and not BUILT_IN_THEMES[name] then
+            local ok, data = pcall(function()
+                return game:GetService("HttpService"):JSONDecode(readfile(path))
+            end)
+            if ok and type(data) == "table" and type(data.Colors) == "table" then
+                Theme[name] = themeFromColors(data.Colors)
+            end
+        end
+    end
+end
+loadSavedThemes()
+
 -- The active colors (a copy, so switching themes never edits the theme tables)
 local CurrentTheme = {}
 
@@ -741,6 +774,8 @@ local Config = setmetatable({
     
         if not success_save then
             warn('failed to save config', result)
+        elseif Library._profile_hook then
+            Library._profile_hook()
         end
     end,
     load = function(self: any, file_name: any, config: any)
@@ -795,6 +830,7 @@ Library = {
     _container_position = nil,
 
     _all_modules = {},  -- for Search
+    _controls = {},     -- how each control re-applies its saved value (used when a profile is loaded)
     _color_popups = {},
     _theme_hooks = {},  -- extra pieces that repaint themselves when the theme changes
 }
@@ -974,6 +1010,358 @@ function Library.ClearAllKeybinds()
     if Library.Notify then
         Library.Notify.Warn("Keybinds", "del keybind", 3)
     end
+end
+
+-- Profiles ---------------------------------------------------------------
+-- A profile is the state of your features under a name: every control value, the keybinds and the settings of each
+-- module, saved in <FolderName>/profiles/<name>.json. UI preferences (theme, notification style, window and button
+-- positions) are not part of a profile, and neither are flags that start with "sxh_" (the library's own panels).
+local PROFILE_FOLDER = FOLDER_NAME .. "/profiles"
+
+local function deepCopy(value)
+    if type(value) ~= "table" then
+        return value
+    end
+    local copy = {}
+    for key, inner in pairs(value) do
+        copy[key] = deepCopy(inner)
+    end
+    return copy
+end
+
+-- Letters, digits, spaces, "_" and "-" only; nil when nothing is left
+local function cleanName(name, limit)
+    if type(name) ~= "string" then
+        return nil
+    end
+    name = string.gsub(name, "[^%w _%-]", "")
+    name = string.sub(string.match(name, "^%s*(.-)%s*$"), 1, limit)
+    if name == "" then
+        return nil
+    end
+    return name
+end
+
+local function profilePath(name)
+    return PROFILE_FOLDER .. "/" .. name .. ".json"
+end
+
+local function profileSnapshot()
+    local flags = {}
+    for flag, value in pairs(Library._config._flags) do
+        if string.sub(tostring(flag), 1, 4) ~= "sxh_" then
+            flags[flag] = deepCopy(value)
+        end
+    end
+    return {
+        Version = 1,
+        Flags = flags,
+        Keybinds = deepCopy(Library._config._keybinds),
+        ModuleSettings = deepCopy(Library._config._library.module_settings or {}),
+    }
+end
+
+local function writeProfile(name, data)
+    if not (writefile and makefolder and isfolder) then
+        return false
+    end
+    local ok, result = pcall(function()
+        if not isfolder(PROFILE_FOLDER) then
+            makefolder(PROFILE_FOLDER)
+        end
+        writefile(profilePath(name), HttpService:JSONEncode(data or profileSnapshot()))
+    end)
+    if not ok then
+        warn("[Sora x Hikaru] could not write the profile:", result)
+    end
+    return ok
+end
+
+local function decodeProfile(text)
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(text)
+    end)
+    if ok and type(data) == "table" and type(data.Flags) == "table" then
+        return data
+    end
+    return nil
+end
+
+-- Keeps the same table (scripts may hold a reference to Library._config._flags)
+local function replaceContents(target, source, keepInternal)
+    for key in pairs(target) do
+        if not (keepInternal and string.sub(tostring(key), 1, 4) == "sxh_") then
+            target[key] = nil
+        end
+    end
+    for key, value in pairs(source) do
+        target[key] = value
+    end
+end
+
+-- With auto save on, every saved change also goes to the active profile
+Library._active_profile = Library._config._library.profile
+Library._profile_hook = function()
+    local name = Library._active_profile
+    if name and not Library._applying and Library._config._library.profile_autosave then
+        writeProfile(name)
+    end
+end
+
+function Library.GetProfiles()
+    local names = {}
+    if listfiles and isfolder and isfolder(PROFILE_FOLDER) then
+        for _, path in ipairs(listfiles(PROFILE_FOLDER)) do
+            local name = string.match(path, "([^/\\]+)%.json$")
+            if name then
+                table.insert(names, name)
+            end
+        end
+    end
+    table.sort(names, function(a, b)
+        return string.lower(a) < string.lower(b)
+    end)
+    return names
+end
+
+function Library.GetActiveProfile()
+    return Library._active_profile
+end
+
+function Library.GetProfileAutoSave()
+    return Library._config._library.profile_autosave == true
+end
+
+function Library.SetProfileAutoSave(state)
+    Library._config._library.profile_autosave = state == true
+    Config:save(game.GameId, Library._config)
+end
+
+-- Library.SaveProfile("Legit") saves the current values under that name and makes it the active profile.
+-- Without a name the active profile is saved again. Returns true when it was saved.
+function Library.SaveProfile(name)
+    name = cleanName(name, 32) or Library._active_profile
+    if not name then
+        Library.Notify.Error("Profile", "Type a name for the profile", 3)
+        return false
+    end
+    if not writeProfile(name) then
+        Library.Notify.Error("Profile", "Could not write the profile file", 3)
+        return false
+    end
+
+    Library._active_profile = name
+    Library._config._library.profile = name
+    Config:save(game.GameId, Library._config)
+    Library.Notify.Success("Profile", 'Saved "' .. name .. '"', 3)
+    return true
+end
+
+-- Re-applies every saved value to the controls that exist: the controls first, then the module toggles.
+-- Notifications of modules are not shown for the switches this causes.
+function Library.ApplyConfig()
+    Library._applying = true
+    for _, modulePass in ipairs({ false, true }) do
+        for _, entry in ipairs(table.clone(Library._controls)) do
+            if entry.module == modulePass then
+                local ok, result = pcall(entry.apply)
+                if not ok then
+                    warn("[Sora x Hikaru] could not apply a saved value:", result)
+                end
+            end
+        end
+    end
+    Library._applying = false
+end
+
+-- Library.LoadProfile("Legit") puts the saved values into the window that is already built. Returns true when loaded.
+function Library.LoadProfile(name)
+    name = cleanName(name, 32)
+    if not name or not (isfile and isfile(profilePath(name))) then
+        Library.Notify.Error("Profile", "There is no profile with that name", 3)
+        return false
+    end
+
+    local data = decodeProfile(readfile(profilePath(name)))
+    if not data then
+        Library.Notify.Error("Profile", '"' .. name .. '" is not a valid profile file', 3)
+        return false
+    end
+
+    replaceContents(Library._config._flags, data.Flags, true)
+    replaceContents(Library._config._keybinds, type(data.Keybinds) == "table" and data.Keybinds or {}, false)
+    Library._config._library.module_settings = type(data.ModuleSettings) == "table" and data.ModuleSettings or {}
+    Library._active_profile = name
+    Library._config._library.profile = name
+
+    Library.ApplyConfig()
+    Config:save(game.GameId, Library._config)
+    Library.Notify.Success("Profile", 'Loaded "' .. name .. '"', 3)
+    return true
+end
+
+function Library.DeleteProfile(name)
+    name = cleanName(name, 32)
+    if not name or not (isfile and delfile and isfile(profilePath(name))) then
+        Library.Notify.Error("Profile", "There is no profile with that name", 3)
+        return false
+    end
+
+    delfile(profilePath(name))
+    if Library._active_profile == name then
+        Library._active_profile = nil
+        Library._config._library.profile = nil
+        Config:save(game.GameId, Library._config)
+    end
+    Library.Notify.Warn("Profile", 'Deleted "' .. name .. '"', 3)
+    return true
+end
+
+-- The profile as a text code, copied to the clipboard: the saved file of `name`, or the current values without a name
+function Library.ExportProfile(name)
+    local code
+    name = cleanName(name, 32)
+    if name and isfile and isfile(profilePath(name)) then
+        code = readfile(profilePath(name))
+    else
+        code = HttpService:JSONEncode(profileSnapshot())
+    end
+
+    if setclipboard then
+        setclipboard(code)
+        Library.Notify.Success("Profile", "Profile code copied", 3)
+    else
+        Library.Notify.Info("Profile", "This executor cannot copy: the code is returned", 3)
+    end
+    return code
+end
+
+-- Saves a profile code under `name` (it is not applied: use LoadProfile). Returns true when it was imported.
+function Library.ImportProfile(name, code)
+    name = cleanName(name, 32)
+    local data = type(code) == "string" and decodeProfile(code) or nil
+    if not name then
+        Library.Notify.Error("Profile", "Type a name for the imported profile", 3)
+        return false
+    end
+    if not data then
+        Library.Notify.Error("Profile", "That is not a valid profile code", 3)
+        return false
+    end
+    if not writeProfile(name, data) then
+        Library.Notify.Error("Profile", "Could not write the profile file", 3)
+        return false
+    end
+    Library.Notify.Success("Profile", 'Imported "' .. name .. '"', 3)
+    return true
+end
+
+-- Themes -------------------------------------------------------------------
+-- Library.SaveTheme("Mine") keeps the colors that are on screen as a theme (<FolderName>/themes/<name>.json).
+-- Saved themes load at start-up and appear in Library.GetThemes().
+local function colorsOf(colors)
+    local rgb = {}
+    for key in pairs(THEME_KEYS) do
+        local color = colors[key]
+        if typeof(color) == "Color3" then
+            rgb[key] = {
+                math.floor(color.R * 255 + 0.5),
+                math.floor(color.G * 255 + 0.5),
+                math.floor(color.B * 255 + 0.5),
+            }
+        end
+    end
+    return rgb
+end
+
+local function storeTheme(name, rgb)
+    if not (writefile and makefolder and isfolder) then
+        return false
+    end
+    local ok, result = pcall(function()
+        if not isfolder(THEME_FOLDER) then
+            makefolder(THEME_FOLDER)
+        end
+        writefile(THEME_FOLDER .. "/" .. name .. ".json", HttpService:JSONEncode({ Name = name, Colors = rgb }))
+    end)
+    if not ok then
+        warn("[Sora x Hikaru] could not write the theme:", result)
+        return false
+    end
+    Theme[name] = themeFromColors(rgb)
+    return true
+end
+
+-- Returns the name it was saved under, or false
+function Library.SaveTheme(name)
+    name = cleanName(name, 24)
+    if not name then
+        Library.Notify.Error("Theme", "Type a name for the theme", 3)
+        return false
+    end
+    if BUILT_IN_THEMES[name] then
+        Library.Notify.Error("Theme", '"' .. name .. '" is a built-in theme, pick another name', 3)
+        return false
+    end
+    if not storeTheme(name, colorsOf(CurrentTheme)) then
+        Library.Notify.Error("Theme", "Could not write the theme file", 3)
+        return false
+    end
+    Library.Notify.Success("Theme", 'Saved "' .. name .. '"', 3)
+    return name
+end
+
+function Library.DeleteTheme(name)
+    if type(name) ~= "string" or BUILT_IN_THEMES[name] or not Theme[name] then
+        Library.Notify.Error("Theme", "Only your own themes can be deleted", 3)
+        return false
+    end
+
+    local path = THEME_FOLDER .. "/" .. name .. ".json"
+    if isfile and delfile and isfile(path) then
+        delfile(path)
+    end
+    Theme[name] = nil
+    if GG.Theme == name then
+        GG.AccentColor, GG.TextColor, GG.TextSecondaryColor = nil, nil, nil
+        Library_SetTheme("Dark")
+    end
+    Library.Notify.Warn("Theme", 'Deleted "' .. name .. '"', 3)
+    return true
+end
+
+-- The colors on screen as a text code, copied to the clipboard
+function Library.ExportTheme()
+    local code = HttpService:JSONEncode({ Name = GG.Theme, Colors = colorsOf(CurrentTheme) })
+    if setclipboard then
+        setclipboard(code)
+        Library.Notify.Success("Theme", "Theme code copied", 3)
+    else
+        Library.Notify.Info("Theme", "This executor cannot copy: the code is returned", 3)
+    end
+    return code
+end
+
+-- Adds a theme from a text code and saves it. Returns the name, or false.
+function Library.ImportTheme(code)
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(code)
+    end)
+    if not ok or type(data) ~= "table" or type(data.Colors) ~= "table" then
+        Library.Notify.Error("Theme", "That is not a valid theme code", 3)
+        return false
+    end
+
+    local name = cleanName(data.Name, 24) or "Imported"
+    if BUILT_IN_THEMES[name] then
+        name = name .. " imported"
+    end
+    if not storeTheme(name, data.Colors) then
+        Library.Notify.Error("Theme", "Could not write the theme file", 3)
+        return false
+    end
+    Library.Notify.Success("Theme", 'Imported "' .. name .. '"', 3)
+    return name
 end
 
 -- Watermark: an icon in a screen corner. Options: GG.WatermarkIcon / Size / Position / Offset /
@@ -2179,6 +2567,7 @@ function Library:create_ui()
         Name = 'WatermarkPill',
         Text = '',
         AutoButtonColor = false,
+        Visible = GG.Watermark ~= false,  -- GG.Watermark = false removes the button
         ZIndex = 5,
         AnchorPoint = Vector2.new(1, 1),
         Position = UDim2.new(1, -12, 1, -8),
@@ -3480,10 +3869,13 @@ function Library:create_ui()
 
         AcrylicBlur.new(Container)
 
-        -- Watermark: the saved choice wins, otherwise GG.Watermark decides
+        -- Watermark: GG.Watermark = false turns it off for good (and the button is hidden);
+        -- otherwise the saved choice wins, then GG.Watermark decides
         local savedWatermark = Library._config._library.watermark
-        if savedWatermark == nil then
-            savedWatermark = (GG.Watermark ~= false)
+        if GG.Watermark == false then
+            savedWatermark = false
+        elseif savedWatermark == nil then
+            savedWatermark = true
         end
         Library.SetWatermark(savedWatermark, true)
 
@@ -4211,6 +4603,976 @@ function Library:create_ui()
             return createProgressBar(settings)
         end
 
+        -- Tab:create_profile_module({ title, description, section }) builds a module to save, load, delete, export and
+        -- import profiles (see Library.SaveProfile). Returns { Module, Refresh }.
+        function TabManager:create_profile_module(settings)
+            settings = settings or {}
+            local flagBase = 'sxh_' .. (settings.flag or 'profiles')
+
+            local ProfileModule = TabManager:create_module({
+                title = settings.title or 'Profiles',
+                description = settings.description or 'Save and load named configurations',
+                flag = flagBase,
+                section = settings.section or 'left',
+                callback = function() end,
+            })
+
+            local manager = { Module = ProfileModule }
+            local selected = Library.GetActiveProfile()
+            local typedName = ''
+            local typedCode = ''
+            local dropdown
+
+            local status = ProfileModule:create_text({ text = '', CustomYSize = 18, customScale = 24 })
+            local function showStatus()
+                local active = Library.GetActiveProfile()
+                status:Set({ text = 'Active profile: ' .. (active or 'none') .. (Library.GetProfileAutoSave() and '  (auto save on)' or '') })
+            end
+
+            -- The list starts on the active profile (its own saved value is not used)
+            local function listDefinition()
+                local names = Library.GetProfiles()
+                if #names == 0 then
+                    names = { '(no profiles)' }
+                end
+                Library._config._flags[flagBase .. '_select'] = selected or names[1]
+                return {
+                    title = 'Profile',
+                    flag = flagBase .. '_select',
+                    options = names,
+                    maximum_options = math.clamp(#names, 1, 6),
+                    callback = function(option)
+                        if table.find(Library.GetProfiles(), option) then
+                            selected = option
+                        end
+                    end,
+                }
+            end
+
+            dropdown = ProfileModule:create_dropdown(listDefinition())
+
+            function manager.Refresh()
+                local definition = listDefinition()
+                definition.Order = true
+                dropdown = dropdown:New(definition)
+                showStatus()
+            end
+
+            ProfileModule:create_textbox({
+                title = 'Profile name',
+                placeholder = 'Type a name, then Save',
+                flag = flagBase .. '_name',
+                callback = function(text)
+                    typedName = text
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Save',
+                callback = function()
+                    local name = cleanName(typedName, 32) or Library.GetActiveProfile()
+                    if Library.SaveProfile(name) then
+                        selected = name
+                        manager.Refresh()
+                    end
+                end,
+            })
+            ProfileModule:create_button({
+                title = 'Load',
+                callback = function()
+                    if not selected then
+                        Library.Notify.Info('Profile', 'Pick a profile in the list first', 3)
+                    elseif Library.LoadProfile(selected) then
+                        showStatus()
+                    end
+                end,
+            })
+            ProfileModule:create_button({
+                title = 'Delete',
+                callback = function()
+                    if not selected then
+                        Library.Notify.Info('Profile', 'Pick a profile in the list first', 3)
+                    elseif Library.DeleteProfile(selected) then
+                        selected = nil
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ProfileModule:create_divider({ showtopic = true, title = 'Share' })
+            ProfileModule:create_button({
+                title = 'Copy profile code',
+                callback = function()
+                    Library.ExportProfile(selected)
+                end,
+            })
+            local codeBox = ProfileModule:create_textbox({
+                title = 'Paste a profile code',
+                placeholder = 'Code, then Import',
+                flag = flagBase .. '_code',
+                callback = function(text)
+                    typedCode = text
+                end,
+            })
+            ProfileModule:create_button({
+                title = 'Import (saved under the name above)',
+                callback = function()
+                    local name = cleanName(typedName, 32) or 'Imported'
+                    if Library.ImportProfile(name, typedCode) then
+                        selected = name
+                        codeBox:update_text('')
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ProfileModule:create_divider({ showtopic = true, title = 'Auto save' })
+            ProfileModule:create_checkbox({
+                title = 'Save changes to the active profile',
+                flag = flagBase .. '_autosave',
+                callback = function(state)
+                    if state ~= Library.GetProfileAutoSave() then
+                        Library.SetProfileAutoSave(state)
+                    end
+                    showStatus()
+                end,
+            })
+
+            showStatus()
+            return manager
+        end
+
+        -- Tab:create_theme_editor({ title, section, themes_section }) builds two modules: the colors of the UI, which
+        -- change live while you drag them, and the themes (pick, save, delete, export, import). Returns { Colors, Themes, Refresh }.
+        function TabManager:create_theme_editor(settings)
+            settings = settings or {}
+            local flagBase = 'sxh_' .. (settings.flag or 'theme')
+
+            local ColorsModule = TabManager:create_module({
+                title = settings.title or 'Theme editor',
+                description = 'Drag a color: the UI changes live',
+                flag = flagBase .. '_colors',
+                section = settings.section or 'left',
+                callback = function() end,
+            })
+            local ThemesModule = TabManager:create_module({
+                title = settings.themes_title or 'Themes',
+                description = 'Pick, save and share themes',
+                flag = flagBase .. '_themes',
+                section = settings.themes_section or 'right',
+                callback = function() end,
+            })
+
+            local manager = { Colors = ColorsModule, Themes = ThemesModule }
+            local typedName = ''
+            local typedCode = ''
+
+            -- Repainting walks the whole window, so colors dragged in quick succession are applied together
+            local pending, scheduled = {}, false
+            local function queueColor(key, color)
+                pending[key] = color
+                if scheduled then
+                    return
+                end
+                scheduled = true
+                task.delay(0.1, function()
+                    scheduled = false
+                    for pendingKey, pendingColor in pairs(pending) do
+                        Library.SetThemeColor(pendingKey, pendingColor)
+                    end
+                    table.clear(pending)
+                end)
+            end
+
+            local pickers = {}
+            local colorKeys = {
+                { 'Background', 'Window background' },
+                { 'BackgroundSecondary', 'Secondary background' },
+                { 'ModuleBackground', 'Module background' },
+                { 'Card', 'Card' },
+                { 'TextPrimary', 'Text' },
+                { 'TextSecondary', 'Secondary text' },
+                { 'Accent', 'Accent' },
+                { 'AccentHover', 'Accent hover' },
+                { 'Stroke', 'Stroke' },
+                { 'Divider', 'Divider' },
+                { 'ToggleOff', 'Toggle off' },
+            }
+            local startColors = Library.GetThemeColors()
+            for _, entry in ipairs(colorKeys) do
+                local key = entry[1]
+                Library._config._flags[flagBase .. '_' .. key] = nil  -- always start from the colors on screen
+                pickers[key] = ColorsModule:create_colorpicker({
+                    title = entry[2],
+                    flag = flagBase .. '_' .. key,
+                    default = startColors[key],
+                    callback = function(color)
+                        queueColor(key, color)
+                    end,
+                })
+            end
+
+            -- Shows the colors of the active theme in the pickers (nothing is saved or applied)
+            local function syncPickers()
+                local colors = Library.GetThemeColors()
+                for key, picker in pairs(pickers) do
+                    picker:SetSilent(colors[key])
+                end
+            end
+
+            -- The accent and text colors you set by hand belong to the theme you left
+            local function clearOverrides()
+                GG.AccentColor, GG.TextColor, GG.TextSecondaryColor = nil, nil, nil
+            end
+
+            local dropdown
+            local function listDefinition()
+                local names = Library.GetThemes()
+                Library._config._flags[flagBase .. '_select'] = GG.Theme
+                return {
+                    title = 'Theme',
+                    flag = flagBase .. '_select',
+                    options = names,
+                    maximum_options = math.clamp(#names, 1, 6),
+                    callback = function(option)
+                        if option == GG.Theme then
+                            return
+                        end
+                        clearOverrides()
+                        Library.SetTheme(option)
+                        syncPickers()
+                    end,
+                }
+            end
+            dropdown = ThemesModule:create_dropdown(listDefinition())
+
+            function manager.Refresh()
+                local definition = listDefinition()
+                definition.Order = true
+                dropdown = dropdown:New(definition)
+                syncPickers()
+            end
+
+            ThemesModule:create_button({
+                title = 'Reset colors of this theme',
+                callback = function()
+                    clearOverrides()
+                    Library.SetTheme(GG.Theme)
+                    syncPickers()
+                end,
+            })
+
+            ThemesModule:create_divider({ showtopic = true, title = 'Save' })
+            ThemesModule:create_textbox({
+                title = 'Theme name',
+                placeholder = 'Type a name, then Save',
+                flag = flagBase .. '_name',
+                callback = function(text)
+                    typedName = text
+                end,
+            })
+            ThemesModule:create_button({
+                title = 'Save theme',
+                callback = function()
+                    local name = Library.SaveTheme(typedName)
+                    if name then
+                        GG.Theme = name
+                        manager.Refresh()
+                    end
+                end,
+            })
+            ThemesModule:create_button({
+                title = 'Delete this theme',
+                callback = function()
+                    if Library.DeleteTheme(GG.Theme) then
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ThemesModule:create_divider({ showtopic = true, title = 'Share' })
+            ThemesModule:create_button({
+                title = 'Copy theme code',
+                callback = function()
+                    Library.ExportTheme()
+                end,
+            })
+            local codeBox = ThemesModule:create_textbox({
+                title = 'Paste a theme code',
+                placeholder = 'Code, then Import',
+                flag = flagBase .. '_code',
+                callback = function(text)
+                    typedCode = text
+                end,
+            })
+            ThemesModule:create_button({
+                title = 'Import and use',
+                callback = function()
+                    local name = Library.ImportTheme(typedCode)
+                    if name then
+                        codeBox:update_text('')
+                        clearOverrides()
+                        Library.SetTheme(name)
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            return manager
+        end
+
+        -- Tab:create_profile_module({ title, description, section = "left" | "right" }) builds a module to save, load, delete,
+        -- export and import profiles (Library.SaveProfile and the other profile functions). Returns { Module, Refresh }.
+        function TabManager:create_profile_module(settings)
+            settings = settings or {}
+            local flagBase = 'sxh_' .. (settings.flag or 'profiles')  -- "sxh_" flags are not part of a profile
+
+            local ProfileModule = TabManager:create_module({
+                title = settings.title or 'Profiles',
+                description = settings.description or 'Save and load named configurations',
+                flag = flagBase,
+                section = settings.section or 'left',
+                callback = function() end,
+            })
+
+            local manager = { Module = ProfileModule }
+            local selected = Library.GetActiveProfile()
+            local typedName = ''
+            local typedCode = ''
+
+            local status = ProfileModule:create_text({ text = '', CustomYSize = 18, customScale = 24 })
+            local function showStatus()
+                local active = Library.GetActiveProfile()
+                status:Set({ text = 'Active profile: ' .. (active or 'none') .. (Library.GetProfileAutoSave() and '  (auto save on)' or '') })
+            end
+
+            -- The list starts on the active profile; a value saved by the dropdown itself is not used
+            local profileDropdown
+            local function listDefinition()
+                local options = Library.GetProfiles()
+                if #options == 0 then
+                    options = { '(no profiles)' }
+                end
+                Library._config._flags[flagBase .. '_select'] = selected or options[1]
+                return {
+                    title = 'Profile',
+                    flag = flagBase .. '_select',
+                    options = options,
+                    maximum_options = math.clamp(#options, 1, 6),
+                    callback = function(option)
+                        if table.find(Library.GetProfiles(), option) then
+                            selected = option
+                        end
+                    end,
+                }
+            end
+            profileDropdown = ProfileModule:create_dropdown(listDefinition())
+
+            function manager.Refresh()
+                local definition = listDefinition()
+                definition.Order = true  -- the new dropdown takes the place of the old one
+                profileDropdown = profileDropdown:New(definition)
+                showStatus()
+            end
+
+            ProfileModule:create_textbox({
+                title = 'Profile name',
+                placeholder = 'Type a name, then press Save',
+                flag = flagBase .. '_name',
+                callback = function(text)
+                    typedName = text
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Save',
+                callback = function()
+                    local name = cleanName(typedName, 32) or Library.GetActiveProfile()
+                    if Library.SaveProfile(name) then
+                        selected = Library.GetActiveProfile()
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Load selected',
+                callback = function()
+                    if not selected then
+                        Library.Notify.Info('Profile', 'Pick a profile in the list first', 3)
+                        return
+                    end
+                    if Library.LoadProfile(selected) then
+                        showStatus()
+                    end
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Delete selected',
+                callback = function()
+                    if selected and Library.DeleteProfile(selected) then
+                        selected = nil
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ProfileModule:create_checkbox({
+                title = 'Auto save active profile',
+                flag = flagBase .. '_autosave',
+                callback = function(state)
+                    if state ~= Library.GetProfileAutoSave() then
+                        Library.SetProfileAutoSave(state)
+                    end
+                    showStatus()
+                end,
+            })
+
+            ProfileModule:create_divider({ showtopic = true, title = 'Share' })
+
+            ProfileModule:create_button({
+                title = 'Copy selected profile code',
+                callback = function()
+                    Library.ExportProfile(selected)
+                end,
+            })
+
+            local codeBox = ProfileModule:create_textbox({
+                title = 'Profile code',
+                placeholder = 'Paste a code, then press Import',
+                flag = flagBase .. '_code',
+                callback = function(text)
+                    typedCode = text
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Import (uses the name above)',
+                callback = function()
+                    local name = cleanName(typedName, 32) or 'Imported'
+                    if Library.ImportProfile(name, typedCode) then
+                        selected = name
+                        codeBox:update_text('')  -- the code is not kept in the config
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            showStatus()
+            return manager
+        end
+
+        -- Tab:create_theme_editor({ title, section, themes_section }) builds two modules: the colors of the UI, which change
+        -- live while you drag them, and the themes (pick, save, delete, copy a code, import a code). Returns { Colors, Themes, Refresh }.
+        function TabManager:create_theme_editor(settings)
+            settings = settings or {}
+            local flagBase = 'sxh_' .. (settings.flag or 'theme')  -- "sxh_" flags are not part of a profile
+
+            local ColorsModule = TabManager:create_module({
+                title = settings.title or 'Theme editor',
+                description = 'Drag a color: the UI changes live',
+                flag = flagBase .. '_colors',
+                section = settings.section or 'left',
+                callback = function() end,
+            })
+            local ThemesModule = TabManager:create_module({
+                title = settings.themes_title or 'Themes',
+                description = 'Pick, save and share themes',
+                flag = flagBase .. '_themes',
+                section = settings.themes_section or 'right',
+                callback = function() end,
+            })
+
+            local manager = { Colors = ColorsModule, Themes = ThemesModule }
+
+            -- Dragging a color fires many times a second and a repaint walks the whole window: repaint every 0.1s
+            local pending, scheduled = {}, false
+            local function queueColor(key, color)
+                pending[key] = color
+                if scheduled then
+                    return
+                end
+                scheduled = true
+                task.delay(0.1, function()
+                    scheduled = false
+                    for pendingKey, pendingColor in pairs(pending) do
+                        Library.SetThemeColor(pendingKey, pendingColor)
+                    end
+                    table.clear(pending)
+                end)
+            end
+
+            local colorNames = {
+                { 'Background', 'Window background' },
+                { 'BackgroundSecondary', 'Secondary background' },
+                { 'ModuleBackground', 'Module background' },
+                { 'Card', 'Card' },
+                { 'TextPrimary', 'Text' },
+                { 'TextSecondary', 'Secondary text' },
+                { 'Accent', 'Accent' },
+                { 'AccentHover', 'Accent hover' },
+                { 'Stroke', 'Stroke' },
+                { 'Divider', 'Divider' },
+                { 'ToggleOff', 'Toggle off' },
+            }
+
+            local pickers = {}
+            local startColors = Library.GetThemeColors()
+            for _, entry in ipairs(colorNames) do
+                local key = entry[1]
+                Library._config._flags[flagBase .. '_' .. key] = nil  -- start from the colors on screen
+                pickers[key] = ColorsModule:create_colorpicker({
+                    title = entry[2],
+                    flag = flagBase .. '_' .. key,
+                    default = startColors[key],
+                    callback = function(color)
+                        queueColor(key, color)
+                    end,
+                })
+            end
+
+            -- Show the colors of the active theme in the pickers (no callback, nothing saved)
+            local function syncPickers()
+                local colors = Library.GetThemeColors()
+                for key, picker in pairs(pickers) do
+                    picker:SetSilent(colors[key])
+                end
+            end
+
+            -- The accent and text colors you set by hand belong to the old theme: a theme change starts from its own colors
+            local function useTheme(name)
+                GG.AccentColor, GG.TextColor, GG.TextSecondaryColor = nil, nil, nil
+                Library.SetTheme(name)
+                syncPickers()
+            end
+
+            local themeDropdown
+            local function listDefinition()
+                local names = Library.GetThemes()
+                Library._config._flags[flagBase .. '_select'] = Library.GetTheme()
+                return {
+                    title = 'Theme',
+                    flag = flagBase .. '_select',
+                    options = names,
+                    maximum_options = math.clamp(#names, 1, 6),
+                    callback = function(option)
+                        if option ~= Library.GetTheme() then
+                            useTheme(option)
+                        end
+                    end,
+                }
+            end
+            themeDropdown = ThemesModule:create_dropdown(listDefinition())
+
+            function manager.Refresh()
+                local definition = listDefinition()
+                definition.Order = true  -- the new dropdown takes the place of the old one
+                themeDropdown = themeDropdown:New(definition)
+                syncPickers()
+            end
+
+            local typedName = ''
+            local typedCode = ''
+
+            ThemesModule:create_textbox({
+                title = 'Theme name',
+                placeholder = 'Type a name, then press Save theme',
+                flag = flagBase .. '_name',
+                callback = function(text)
+                    typedName = text
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Save theme',
+                callback = function()
+                    local name = Library.SaveTheme(typedName)
+                    if name then
+                        GG.Theme = name
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Reset colors',
+                callback = function()
+                    useTheme(Library.GetTheme())
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Delete this theme',
+                callback = function()
+                    if Library.DeleteTheme(Library.GetTheme()) then
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ThemesModule:create_divider({ showtopic = true, title = 'Share' })
+
+            ThemesModule:create_button({
+                title = 'Copy theme code',
+                callback = function()
+                    Library.ExportTheme()
+                end,
+            })
+
+            local codeBox = ThemesModule:create_textbox({
+                title = 'Theme code',
+                placeholder = 'Paste a code, then press Import',
+                flag = flagBase .. '_code',
+                callback = function(text)
+                    typedCode = text
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Import theme',
+                callback = function()
+                    local name = Library.ImportTheme(typedCode)
+                    if name then
+                        codeBox:update_text('')  -- the code is not kept in the config
+                        useTheme(name)
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            return manager
+        end
+
+        -- Tab:create_profile_module({ title, description, section }) builds a module to save, load, delete, export and
+        -- import profiles (see Library.SaveProfile / LoadProfile). Returns { Module, Refresh }.
+        function TabManager:create_profile_module(settings)
+            settings = settings or {}
+            local flagBase = 'sxh_' .. (settings.flag or 'profiles')  -- "sxh_" flags are not part of a profile
+
+            local ProfileModule = TabManager:create_module({
+                title = settings.title or 'Profiles',
+                description = settings.description or 'Save and load named configurations',
+                flag = flagBase,
+                section = settings.section or 'left',
+                callback = function() end,
+            })
+
+            local manager = { Module = ProfileModule }
+            local selected = Library.GetActiveProfile()
+            local typedName = ''
+            local typedCode = ''
+            local dropdown = nil
+
+            local status = ProfileModule:create_text({ text = '', CustomYSize = 18, customScale = 24 })
+            local function showStatus()
+                local active = Library.GetActiveProfile()
+                status:Set({ text = 'Active profile: ' .. (active or 'none') .. (Library.GetProfileAutoSave() and '  (auto save on)' or '') })
+            end
+
+            -- The list starts on the active profile; its own saved value is not used
+            local function listDefinition()
+                local options = Library.GetProfiles()
+                if #options == 0 then
+                    options = { '(no profiles)' }
+                end
+                Library._config._flags[flagBase .. '_select'] = selected or options[1]
+                return {
+                    title = 'Profile',
+                    flag = flagBase .. '_select',
+                    options = options,
+                    maximum_options = math.clamp(#options, 1, 6),
+                    callback = function(option)
+                        if table.find(Library.GetProfiles(), option) then
+                            selected = option
+                        end
+                    end,
+                }
+            end
+
+            dropdown = ProfileModule:create_dropdown(listDefinition())
+
+            function manager.Refresh()
+                local definition = listDefinition()
+                definition.Order = true  -- the new list takes the place of the old one
+                dropdown = dropdown:New(definition)
+                showStatus()
+            end
+
+            ProfileModule:create_textbox({
+                title = 'Profile name',
+                placeholder = 'Type a name, then press Save',
+                flag = flagBase .. '_name',
+                callback = function(text)
+                    typedName = text
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Save',
+                callback = function()
+                    local name = cleanName(typedName, 32) or Library.GetActiveProfile()
+                    if Library.SaveProfile(name) then
+                        selected = name
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Load selected',
+                callback = function()
+                    if not selected then
+                        Library.Notify.Info('Profile', 'Choose a profile first', 3)
+                    elseif Library.LoadProfile(selected) then
+                        showStatus()
+                    end
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Delete selected',
+                callback = function()
+                    if selected and Library.DeleteProfile(selected) then
+                        selected = nil
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ProfileModule:create_checkbox({
+                title = 'Auto save the active profile',
+                flag = flagBase .. '_autosave',
+                callback = function(state)
+                    if state ~= Library.GetProfileAutoSave() then
+                        Library.SetProfileAutoSave(state)
+                    end
+                    showStatus()
+                end,
+            })
+
+            ProfileModule:create_divider({ showtopic = true, title = 'Share' })
+
+            ProfileModule:create_button({
+                title = 'Copy profile code',
+                callback = function()
+                    Library.ExportProfile(selected)
+                end,
+            })
+
+            local codeBox = ProfileModule:create_textbox({
+                title = 'Profile code',
+                placeholder = 'Paste a code, then press Import',
+                flag = flagBase .. '_code',
+                callback = function(text)
+                    typedCode = text
+                end,
+            })
+
+            ProfileModule:create_button({
+                title = 'Import as the name above',
+                callback = function()
+                    local name = cleanName(typedName, 32) or 'Imported'
+                    if Library.ImportProfile(name, typedCode) then
+                        selected = name
+                        typedCode = ''
+                        codeBox:update_text('')  -- the saved config does not keep a long code
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            showStatus()
+            return manager
+        end
+
+        -- Tab:create_theme_editor({ title, section, themes_title, themes_section }) builds two modules: the colors of
+        -- the UI (they change live while you drag) and the themes (pick, save, delete, export, import).
+        -- Returns { Colors, Themes, Refresh }.
+        function TabManager:create_theme_editor(settings)
+            settings = settings or {}
+            local flagBase = 'sxh_' .. (settings.flag or 'theme')  -- "sxh_" flags are not part of a profile
+
+            local ColorsModule = TabManager:create_module({
+                title = settings.title or 'Theme editor',
+                description = 'Drag a color: the UI changes live',
+                flag = flagBase .. '_colors',
+                section = settings.section or 'left',
+                callback = function() end,
+            })
+            local ThemesModule = TabManager:create_module({
+                title = settings.themes_title or 'Themes',
+                description = 'Pick, save and share themes',
+                flag = flagBase .. '_themes',
+                section = settings.themes_section or 'right',
+                callback = function() end,
+            })
+
+            local manager = { Colors = ColorsModule, Themes = ThemesModule }
+
+            -- The editor changes the colors on screen; a repaint walks the whole window, so the colors of a drag
+            -- are collected and applied a few times a second
+            local pending, scheduled = {}, false
+            local function queueColor(key, color)
+                pending[key] = color
+                if scheduled then
+                    return
+                end
+                scheduled = true
+                task.delay(0.1, function()
+                    scheduled = false
+                    for pendingKey, pendingColor in pairs(pending) do
+                        Library.SetThemeColor(pendingKey, pendingColor)
+                    end
+                    table.clear(pending)
+                end)
+            end
+
+            local colorKeys = {
+                { 'Background', 'Window background' },
+                { 'BackgroundSecondary', 'Secondary background' },
+                { 'ModuleBackground', 'Module background' },
+                { 'Card', 'Card' },
+                { 'TextPrimary', 'Text' },
+                { 'TextSecondary', 'Secondary text' },
+                { 'Accent', 'Accent' },
+                { 'AccentHover', 'Accent hover' },
+                { 'Stroke', 'Stroke' },
+                { 'Divider', 'Divider' },
+                { 'ToggleOff', 'Toggle off' },
+            }
+
+            local pickers = {}
+            local colors = Library.GetThemeColors()
+            for _, entry in ipairs(colorKeys) do
+                local key = entry[1]
+                Library._config._flags[flagBase .. '_' .. key] = nil  -- start from the colors on screen
+                pickers[key] = ColorsModule:create_colorpicker({
+                    title = entry[2],
+                    flag = flagBase .. '_' .. key,
+                    default = colors[key],
+                    callback = function(color)
+                        queueColor(key, color)
+                    end,
+                })
+            end
+
+            -- Show the colors of the theme on screen in the pickers (without changing anything)
+            local function syncPickers()
+                local current = Library.GetThemeColors()
+                for key, picker in pairs(pickers) do
+                    picker:SetSilent(current[key])
+                end
+            end
+
+            -- Colors changed by hand (accent, text) are kept over a theme change; a theme of its own starts clean
+            local function useTheme(name)
+                GG.AccentColor, GG.TextColor, GG.TextSecondaryColor = nil, nil, nil
+                Library.SetTheme(name)
+                syncPickers()
+            end
+
+            local typedName = ''
+            local typedCode = ''
+            local themeDropdown = nil
+
+            local function listDefinition()
+                local names = Library.GetThemes()
+                Library._config._flags[flagBase .. '_select'] = Library.GetTheme()  -- starts on the active theme
+                return {
+                    title = 'Theme',
+                    flag = flagBase .. '_select',
+                    options = names,
+                    maximum_options = math.clamp(#names, 1, 6),
+                    callback = function(option)
+                        if option ~= Library.GetTheme() then
+                            useTheme(option)
+                        end
+                    end,
+                }
+            end
+
+            themeDropdown = ThemesModule:create_dropdown(listDefinition())
+
+            function manager.Refresh()
+                local definition = listDefinition()
+                definition.Order = true  -- the new list takes the place of the old one
+                themeDropdown = themeDropdown:New(definition)
+                syncPickers()
+            end
+
+            ThemesModule:create_button({
+                title = 'Reset colors',
+                callback = function()
+                    useTheme(Library.GetTheme())
+                end,
+            })
+
+            ThemesModule:create_divider({ showtopic = true, title = 'Save' })
+
+            ThemesModule:create_textbox({
+                title = 'Theme name',
+                placeholder = 'Type a name, then press Save',
+                flag = flagBase .. '_name',
+                callback = function(text)
+                    typedName = text
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Save theme',
+                callback = function()
+                    local name = Library.SaveTheme(typedName)
+                    if name then
+                        GG.Theme = name
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Delete this theme',
+                callback = function()
+                    if Library.DeleteTheme(Library.GetTheme()) then
+                        manager.Refresh()
+                    end
+                end,
+            })
+
+            ThemesModule:create_divider({ showtopic = true, title = 'Share' })
+
+            ThemesModule:create_button({
+                title = 'Copy theme code',
+                callback = function()
+                    Library.ExportTheme()
+                end,
+            })
+
+            local codeBox = ThemesModule:create_textbox({
+                title = 'Theme code',
+                placeholder = 'Paste a code, then press Import',
+                flag = flagBase .. '_code',
+                callback = function(text)
+                    typedCode = text
+                end,
+            })
+
+            ThemesModule:create_button({
+                title = 'Import theme',
+                callback = function()
+                    local name = Library.ImportTheme(typedCode)
+                    if name then
+                        typedCode = ''
+                        codeBox:update_text('')
+                        manager.Refresh()
+                        useTheme(name)
+                    end
+                end,
+            })
+
+            return manager
+        end
+
         function TabManager:create_module(settings: any)
 
             local LayoutOrderModule = 0;
@@ -4569,6 +5931,18 @@ function Library:create_ui()
             local hasNotification = settings.notification == true or settings.Notification == true
             local extraHooks = {}  -- theme hooks owned by this module
 
+            -- Every control registers how to re-apply its saved value, so a profile can be loaded onto the window that
+            -- is already built. Flags that start with "sxh_" belong to the library's own panels and are left out.
+            ModuleManager._entries = {}
+            local function registerControl(flag, apply, isModule)
+                if type(flag) ~= 'string' or string.sub(flag, 1, 4) == 'sxh_' then
+                    return
+                end
+                local entry = { apply = apply, module = isModule == true }
+                table.insert(Library._controls, entry)
+                table.insert(ModuleManager._entries, entry)
+            end
+
             -- Saved values of this module (config -> _library -> module_settings -> flag)
             local function moduleRecord()
                 Library._config._library = Library._config._library or {}
@@ -4595,6 +5969,9 @@ function Library:create_ui()
 
             -- The notification options only decide whether a message is shown, never the state itself
             local function notifyStateChange(state)
+                if Library._applying then
+                    return  -- a profile is being loaded: no message for every module it switches
+                end
                 local notify = moduleRecord().Notify
                 if not notify.Enabled then
                     return
@@ -4946,6 +6323,13 @@ function Library:create_ui()
 
             -- Everything this module added outside its own frame
             function ModuleManager._cleanup_extras()
+                for _, entry in ipairs(ModuleManager._entries) do
+                    local position = table.find(Library._controls, entry)
+                    if position then
+                        table.remove(Library._controls, position)
+                    end
+                end
+                table.clear(ModuleManager._entries)
                 destroyFloating()
                 for _, hook in ipairs(extraHooks) do
                     local position = table.find(Library._theme_hooks, hook)
@@ -4978,6 +6362,33 @@ function Library:create_ui()
             if hasSetting then
                 ModuleManager:sync_floating()
             end
+
+            -- Profiles: bring the module back to its saved keybind, settings and state
+            local function applyKeybind()
+                Connections:disconnect(settings.flag .. '_keybind')
+                Connections:disconnect(settings.flag .. '_keybind_end')
+                local bound = Library._config._keybinds[settings.flag]
+                if bound then
+                    TextLabel.Text = (string.gsub(tostring(bound), 'Enum.KeyCode.', ''))
+                    ModuleManager:connect_keybind()
+                    ModuleManager:scale_keybind()
+                else
+                    TextLabel.Text = 'None'
+                    ModuleManager:scale_keybind(true)
+                end
+            end
+            registerControl(settings.flag, applyKeybind, false)
+            registerControl(settings.flag, function()
+                if hasSetting then
+                    ModuleManager:sync_floating()
+                end
+            end, false)
+            registerControl(settings.flag, function()
+                local target = Library._config._flags[settings.flag] == true
+                if ModuleManager._state ~= target then
+                    ModuleManager:change_state(target)
+                end
+            end, true)
 
             if Library._config._keybinds[settings.flag] then
                 local keybind_string = string.gsub(tostring(Library._config._keybinds[settings.flag]), 'Enum.KeyCode.', '')
@@ -5288,6 +6699,15 @@ function Library:create_ui()
                     TextboxManager:update_text(Textbox.Text)
                 end)
             
+                registerControl(settings.flag, function()
+                    local text = Library._config._flags[settings.flag]
+                    if type(text) ~= 'string' then
+                        text = ''
+                    end
+                    Textbox.Text = text
+                    TextboxManager:update_text(text)
+                end, false)
+
                 return TextboxManager
             end   
 
@@ -5478,6 +6898,13 @@ function Library:create_ui()
                 Connections[settings.flag .. "_keypress"] = keyPressConnection
                 trackKey(settings.flag .. "_keypress")
             
+                registerControl(settings.flag, function()
+                    local value = Library._config._flags[settings.flag] == true
+                    if CheckboxManager._state ~= value then
+                        CheckboxManager:change_state(value)
+                    end
+                end, false)
+
                 return CheckboxManager
             end
 
@@ -5754,6 +7181,14 @@ function Library:create_ui()
                     SliderManager:input()
                 end)
 
+                registerControl(settings.flag, function()
+                    local value = Library._config._flags[settings.flag]
+                    if settings.ignoresaved or type(value) ~= 'number' then
+                        value = settings.value
+                    end
+                    SliderManager:set_percentage(value)
+                end, false)
+
                 return SliderManager
             end
 
@@ -5973,6 +7408,14 @@ function Library:create_ui()
                 task.defer(function()
                     RangeSliderManager:update_positions(true)
                 end)
+
+                registerControl(settings.flag, function()
+                    local low = Library._config._flags[settings.flag .. "_min"]
+                    local high = Library._config._flags[settings.flag .. "_max"]
+                    RangeSliderManager.min_value = type(low) == "number" and low or (settings.min_value or settings.minimum_value or 0)
+                    RangeSliderManager.max_value = type(high) == "number" and high or (settings.max_value or settings.maximum_value or 100)
+                    RangeSliderManager:update_positions(true)
+                end, false)
 
                 return RangeSliderManager
             end
@@ -6366,6 +7809,31 @@ function Library:create_ui()
                     DropdownManager:unfold_settings()
                 end)
 
+                registerControl(settings.flag, function()
+                    local saved = Library._config._flags[settings.flag]
+                    if settings.multi_dropdown then
+                        local list = type(saved) == 'table' and saved or {}
+                        Library._config._flags[settings.flag] = list
+                        CurrentOption.Text = table.concat(list, ', ')
+                        for _, object in Options:GetChildren() do
+                            if object.Name == 'Option' then
+                                object.TextTransparency = table.find(list, object.Text) and 0.2 or 0.6
+                            end
+                        end
+                        if settings.callback then
+                            settings.callback(list[#list])
+                        end
+                    else
+                        local option = settings.options[1]
+                        for _, candidate in ipairs(settings.options) do
+                            if ((typeof(candidate) == 'string' and candidate) or candidate.Name) == saved then
+                                option = candidate
+                            end
+                        end
+                        DropdownManager:update(option)
+                    end
+                end, false)
+
                 return DropdownManager
             end
 
@@ -6748,6 +8216,14 @@ function Library:create_ui()
                     MiniManager:Set(true)
                 end
 
+                registerControl(flag, function()
+                    local saved = Library._config._flags[flag]
+                    if type(saved) ~= 'boolean' then
+                        saved = settings.default == true
+                    end
+                    MiniManager:Set(saved)
+                end, false)
+
                 return MiniManager
             end
 
@@ -7071,6 +8547,23 @@ function Library:create_ui()
                 function ColorManager:Get()
                     return current
                 end
+
+                -- Show a color without saving it or calling the callback (the theme editor uses it to follow the theme)
+                function ColorManager:SetSilent(color)
+                    current = color
+                    hue, saturation, value = color:ToHSV()
+                    render()
+                    Swatch.BackgroundColor3 = color
+                end
+
+                registerControl(settings.flag, function()
+                    local saved = Library._config._flags[settings.flag]
+                    local color = settings.default or Color3.fromRGB(99, 102, 241)
+                    if type(saved) == 'table' and saved.R then
+                        color = Color3.new(saved.R, saved.G, saved.B)
+                    end
+                    ColorManager:Set(color)
+                end, false)
 
                 return ColorManager
             end
