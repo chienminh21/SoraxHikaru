@@ -1,8 +1,4 @@
---@part features/floating-cards
--- Floating cards ---------------------------------------------------------
--- A small draggable card with a title and one big button (the idea of b/button.lua). Its position is saved in the
--- config file. Used by the "Show Button" setting of a module.
--- It lives in its own ScreenGui, so it stays visible while the window is collapsed.
+
 local function getFloatingGui()
     if Library._floating_gui and Library._floating_gui.Parent then
         return Library._floating_gui
@@ -17,8 +13,6 @@ local function getFloatingGui()
     return Library._floating_gui
 end
 
--- options: { flag, title, onClick }. Returns { frame, button, connections }.
--- To remove it: disconnect every connection and destroy the frame.
 local function createFloatingCard(options)
     Library._config._library = Library._config._library or {}
     local positions = Library._config._library.positions
@@ -80,7 +74,7 @@ local function createFloatingCard(options)
     local connections = {}
     table.insert(connections, button.MouseButton1Click:Connect(options.onClick))
 
-    -- Drag by the card; the position is saved when the drag ends
+    
     local dragStart, startPosition = nil, nil
     local function isPress(input)
         return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
