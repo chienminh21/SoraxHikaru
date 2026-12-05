@@ -1,9 +1,4 @@
---@part dialogs/dialog
-    ---------------------------------------------------------------
-    -- Dialog (modal window with icon, title, text and buttons)
-    --   Window:Dialog({ Icon, IconThemed, Title, Content, Dismissible, Buttons = {
-    --       { Title, Icon, Variant = "Primary" | "Secondary" | "Destructive" | "Tertiary", Callback, Close = true } } })
-    ---------------------------------------------------------------
+
     function self:Dialog(config)
         config = config or {}
         local T = CurrentTheme
