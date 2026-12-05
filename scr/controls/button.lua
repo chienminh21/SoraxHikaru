@@ -1,5 +1,4 @@
---@part controls/button
-            -- ===================== Button =====================
+
             function ModuleManager:create_button(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
 
