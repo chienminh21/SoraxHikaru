@@ -1,9 +1,4 @@
---@part controls/mini-toggle
-            -- ===================== Mini toggle =====================
-            -- A small toggle row among the controls of a module: like a checkbox, drawn as a little switch.
-            -- settings: { title, flag, default = false, callback = function(state) end }
-            -- Middle click the row to give it a key (Backspace clears it). The state is saved by flag.
-            -- Returns { Set(state), Get(), Toggle(), SetTitle(text) }.
+
             function ModuleManager:create_mini_toggle(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
                 local MiniManager = { _state = false }
