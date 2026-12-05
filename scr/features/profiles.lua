@@ -69,7 +69,6 @@ local function decodeProfile(text)
     return nil
 end
 
--- Keeps the same table (scripts may hold a reference to Library._config._flags)
 local function replaceContents(target, source, keepInternal)
     for key in pairs(target) do
         if not (keepInternal and string.sub(tostring(key), 1, 4) == "sxh_") then
@@ -81,7 +80,7 @@ local function replaceContents(target, source, keepInternal)
     end
 end
 
--- With auto save on, every saved change also goes to the active profile
+
 Library._active_profile = Library._config._library.profile
 Library._profile_hook = function()
     local name = Library._active_profile
@@ -119,8 +118,7 @@ function Library.SetProfileAutoSave(state)
     Config:save(game.GameId, Library._config)
 end
 
--- Library.SaveProfile("Legit") saves the current values under that name and makes it the active profile.
--- Without a name the active profile is saved again. Returns true when it was saved.
+
 function Library.SaveProfile(name)
     name = cleanName(name, 32) or Library._active_profile
     if not name then
@@ -139,8 +137,7 @@ function Library.SaveProfile(name)
     return true
 end
 
--- Re-applies every saved value to the controls that exist: the controls first, then the module toggles.
--- Notifications of modules are not shown for the switches this causes.
+
 function Library.ApplyConfig()
     Library._applying = true
     for _, modulePass in ipairs({ false, true }) do
@@ -156,7 +153,6 @@ function Library.ApplyConfig()
     Library._applying = false
 end
 
--- Library.LoadProfile("Legit") puts the saved values into the window that is already built. Returns true when loaded.
 function Library.LoadProfile(name)
     name = cleanName(name, 32)
     if not name or not (isfile and isfile(profilePath(name))) then
@@ -199,7 +195,7 @@ function Library.DeleteProfile(name)
     return true
 end
 
--- The profile as a text code, copied to the clipboard: the saved file of `name`, or the current values without a name
+
 function Library.ExportProfile(name)
     local code
     name = cleanName(name, 32)
@@ -218,7 +214,7 @@ function Library.ExportProfile(name)
     return code
 end
 
--- Saves a profile code under `name` (it is not applied: use LoadProfile). Returns true when it was imported.
+
 function Library.ImportProfile(name, code)
     name = cleanName(name, 32)
     local data = type(code) == "string" and decodeProfile(code) or nil
