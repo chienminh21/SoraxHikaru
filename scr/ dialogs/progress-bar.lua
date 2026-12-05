@@ -1,10 +1,4 @@
---@part dialogs/progress-bar
-    ---------------------------------------------------------------
-    -- Progress bar (small card in the top-right corner of the window)
-    --   Tab:ProgressBar({ Title, Desc, Icon, Value = { Min, Max, Default },
-    --       Callback(value), OnComplete(), AutoHide = true, HideDelay = 1.5, Closable = true, Visible = true })
-    --   Methods: Set, Increment, Get, SetTitle, SetDesc, SetRange, Run(seconds), Stop, Reset, Show, Hide, Destroy
-    ---------------------------------------------------------------
+
     local ProgressHolder = mk('Frame', {
         Name = 'ProgressHolder',
         AnchorPoint = Vector2.new(1, 0),
