@@ -1,5 +1,4 @@
---@part notifications/style-new
--- ===== NEW style (rounded dark pill with a round icon on the left) =====
+
 local function sendNew(settings)
     settings = settings or {}
 
