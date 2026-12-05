@@ -1,8 +1,4 @@
---@part features/profiles
--- Profiles ---------------------------------------------------------------
--- A profile is the state of your features under a name: every control value, the keybinds and the settings of each
--- module, saved in <FolderName>/profiles/<name>.json. UI preferences (theme, notification style, window and button
--- positions) are not part of a profile, and neither are flags that start with "sxh_" (the library's own panels).
+
 local PROFILE_FOLDER = FOLDER_NAME .. "/profiles"
 
 local function deepCopy(value)
@@ -16,7 +12,6 @@ local function deepCopy(value)
     return copy
 end
 
--- Letters, digits, spaces, "_" and "-" only; nil when nothing is left
 local function cleanName(name, limit)
     if type(name) ~= "string" then
         return nil
