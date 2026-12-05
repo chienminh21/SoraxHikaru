@@ -1,5 +1,4 @@
---@part controls/tooltip
-            -- ===================== Tooltip helper =====================
+
             function ModuleManager:create_tooltip(guiObject, text)
                 local tip = Instance.new("TextLabel")
                 tip.BackgroundColor3 = Color3.fromRGB(25, 27, 35)
