@@ -1,5 +1,4 @@
---@part controls/section
-            -- ===================== Section / Group =====================
+
             function ModuleManager:create_section(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
                 if self._size == 0 then self._size = 11 end
