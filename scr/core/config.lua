@@ -8,7 +8,7 @@ local Config = setmetatable({
     
         if not success_save then
             warn('failed to save config', result)
-        elseif Library._profile_hook then
+        elseif Library and Library._profile_hook then
             Library._profile_hook()
         end
     end,
@@ -35,7 +35,7 @@ local Config = setmetatable({
             warn('failed to load config', result)
         end
     
-        if not result then
+        if type(result) ~= 'table' then
             result = {
                 _flags = {},
                 _keybinds = {},
