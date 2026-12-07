@@ -8,8 +8,8 @@ GG.FolderName = GG.FolderName or "SoraHikaru"
 GG.GuiName = GG.GuiName or "SoraHikaru"
 GG.Transparency = GG.Transparency or 0.15
 GG.Watermark = GG.Watermark ~= false
-GG.ToggleKey = GG.ToggleKey or Enum.KeyCode.Insert  
-GG.Animations = GG.Animations ~= false            
+GG.ToggleKey = GG.ToggleKey or Enum.KeyCode.Insert  -- phím mở/đóng UI
+GG.Animations = GG.Animations ~= false              -- bật/tắt tween
 GG.TextColor = GG.TextColor or nil
 GG.TextSecondaryColor = GG.TextSecondaryColor or nil
 GG.AccentColor = GG.AccentColor or nil
@@ -337,7 +337,12 @@ local function mk(class, props, parent)
     return object
 end
 
-
+---------------------------------------------------------------------
+-- Icons and images
+--   * Lucide icons by name ("trash-2", "alert-circle", "coin"...) -> https://lucide.dev
+--   * "rbxassetid://123", a bare asset number, or an image URL (https://...)
+--   * a table: { Image = "rbxassetid://...", ImageRectSize = Vector2, ImageRectOffset = Vector2 }
+---------------------------------------------------------------------
 local LucideLib = nil
 local lucideTried = false
 local lucideNames = nil
@@ -769,7 +774,7 @@ local Config = setmetatable({
     
         if not success_save then
             warn('failed to save config', result)
-        elseif Library._profile_hook then
+        elseif Library and Library._profile_hook then
             Library._profile_hook()
         end
     end,
@@ -796,7 +801,7 @@ local Config = setmetatable({
             warn('failed to load config', result)
         end
     
-        if not result then
+        if type(result) ~= 'table' then
             result = {
                 _flags = {},
                 _keybinds = {},
@@ -838,6 +843,9 @@ function Library.SaveSilent()
     Config:save(game.GameId, Library._config)
 end
 
+-- Theme API ---------------------------------------------------------
+-- Library.AddTheme("Ocean", { Base = "Dark", Accent = Color3.fromRGB(0, 170, 255) })
+-- Library.SetTheme("Ocean")
 function Library.AddTheme(name, definition)
     if type(name) ~= "string" or name == "" then
         error("theme name must be a non-empty string", 2)
@@ -1004,6 +1012,10 @@ function Library.ClearAllKeybinds()
     end
 end
 
+-- Profiles ---------------------------------------------------------------
+-- A profile is the state of your features under a name: every control value, the keybinds and the settings of each
+-- module, saved in <FolderName>/profiles/<name>.json. UI preferences (theme, notification style, window and button
+-- positions) are not part of a profile, and neither are flags that start with "sxh_" (the library's own panels).
 local PROFILE_FOLDER = FOLDER_NAME .. "/profiles"
 
 local function deepCopy(value)
@@ -1125,7 +1137,8 @@ function Library.SetProfileAutoSave(state)
     Config:save(game.GameId, Library._config)
 end
 
-
+-- Library.SaveProfile("Legit") saves the current values under that name and makes it the active profile.
+-- Without a name the active profile is saved again. Returns true when it was saved.
 function Library.SaveProfile(name)
     name = cleanName(name, 32) or Library._active_profile
     if not name then
@@ -1144,6 +1157,8 @@ function Library.SaveProfile(name)
     return true
 end
 
+-- Re-applies every saved value to the controls that exist: the controls first, then the module toggles.
+-- Notifications of modules are not shown for the switches this causes.
 function Library.ApplyConfig()
     Library._applying = true
     for _, modulePass in ipairs({ false, true }) do
@@ -1241,6 +1256,9 @@ function Library.ImportProfile(name, code)
     return true
 end
 
+-- Themes -------------------------------------------------------------------
+-- Library.SaveTheme("Mine") keeps the colors that are on screen as a theme (<FolderName>/themes/<name>.json).
+-- Saved themes load at start-up and appear in Library.GetThemes().
 local function colorsOf(colors)
     local rgb = {}
     for key in pairs(THEME_KEYS) do
@@ -1515,6 +1533,10 @@ local function contrastText(color)
     return brightness > 0.6 and Color3.fromRGB(12, 13, 15) or Color3.fromRGB(255, 255, 255)
 end
 
+-- Floating cards ---------------------------------------------------------
+-- A small draggable card with a title and one big button (the idea of b/button.lua). Its position is saved in the
+-- config file. Used by the "Show Button" setting of a module.
+-- It lives in its own ScreenGui, so it stays visible while the window is collapsed.
 local function getFloatingGui()
     if Library._floating_gui and Library._floating_gui.Parent then
         return Library._floating_gui
@@ -1989,7 +2011,9 @@ local function sendNew(settings)
     return entry
 end
 
-
+-- ===== DYNAMIC style (iOS Dynamic Island) =====
+-- Two looks: Lib/d.lua (solid black) for dark themes and Lib/n.lua (glass) for light themes. Only one is loaded at a
+-- time, it is loaded once and reused for every notification, and a change between a dark and a light theme swaps it.
 local DYNAMIC_TYPES = { info = "Info", success = "Success", warning = "Warning", error = "Error" }
 local DYNAMIC_URLS = {
     Dark = "https://raw.githubusercontent.com/chienminh21/SoraxHikaru/main/Lib/d.lua",
@@ -2193,7 +2217,8 @@ end
 
 Library.Notify = Notify
 
-
+-- Library:Notify({ Title, Content, Type, Duration, Icon }) and Library.Notify({ ... }) go through Notify.Send,
+-- while Library.Notify.Success(...) and the other helpers work as before
 setmetatable(Notify, {
     __call = function(_, first, second)
         if first == Library then
@@ -2203,7 +2228,8 @@ setmetatable(Notify, {
     end,
 })
 
-
+-- Switch the notification style: "old", "new" or "dynamic" (saved in the config).
+-- Anything else selects "new", the default.
 function Library.SetNotifyMode(mode)
     local previous = getNotifyMode()
     mode = normalizeNotifyMode(mode) or "new"
@@ -2220,7 +2246,8 @@ function Library.SetNotifyMode(mode)
     return mode
 end
 
-
+-- The Dynamic Island instance (loaded on first use), for its own features:
+-- LiveActivity, Update, Dismiss, SetSound, SetHaptic, SetIdleDelay, SetAccent. nil if it could not be loaded.
 function Library.GetDynamicIsland()
     return getDynamicIsland()
 end
@@ -2688,7 +2715,12 @@ function Library:create_ui()
         Notify.ResetDynamic()
     end)
 
-
+    ---------------------------------------------------------------
+    -- Image background
+    --   GG.ImageBackground = "rbxassetid://..." / image URL / ""   (empty = none)
+    --   GG.ImageBackgroundStyle = Stretch | Fit | Crop | Tile | FadeLeft | FadeRight | FadeTop | FadeBottom
+    --   GG.ImageBackgroundTransparency = 0..1
+    ---------------------------------------------------------------
     local BgImage = nil
     local BgGradient = nil
 
@@ -3007,7 +3039,12 @@ function Library:create_ui()
         return dialog
     end
 
-
+    ---------------------------------------------------------------
+    -- Progress bar (small card in the top-right corner of the window)
+    --   Tab:ProgressBar({ Title, Desc, Icon, Value = { Min, Max, Default },
+    --       Callback(value), OnComplete(), AutoHide = true, HideDelay = 1.5, Closable = true, Visible = true })
+    --   Methods: Set, Increment, Get, SetTitle, SetDesc, SetRange, Run(seconds), Stop, Reset, Show, Hide, Destroy
+    ---------------------------------------------------------------
     local ProgressHolder = mk('Frame', {
         Name = 'ProgressHolder',
         AnchorPoint = Vector2.new(1, 0),
@@ -3944,7 +3981,12 @@ function Library:create_ui()
         end
     end
 
-
+    ---------------------------------------------------------------
+    -- Module settings and notification panels (opened by the gear and the bell of a module)
+    -- spec = { Title, Subtitle, Rows = function() return { row, ... } end }
+    -- row  = { Type = "Toggle" | "Segmented" | "Keybind" | "Slider" | "Button", Name, Get(), Set(value),
+    --          Options, Min, Max, Step, Action() }
+    ---------------------------------------------------------------
     local modulePanel = nil
 
     local function closeModulePanel()
@@ -5228,7 +5270,9 @@ function Library:create_ui()
                 Module.Size = UDim2.fromOffset(241, 93 + optionsHeight)
             end
 
-     
+            -- UIListLayout can update its content size one frame after a control
+            -- is inserted. Recalculate after the layout has settled so the last
+            -- control is not clipped by Module.ClipsDescendants.
             local function schedule_size_refresh()
                 task.defer(function()
                     task.defer(function()
@@ -5240,11 +5284,14 @@ function Library:create_ui()
             Options.ChildAdded:Connect(schedule_size_refresh)
             Options.ChildRemoved:Connect(schedule_size_refresh)
 
+            -- Optional gear (settings) and bell (notification) buttons: settings.setting / settings.notification.
+            -- They are independent of each other and of the main toggle.
             local hasSetting = settings.setting == true or settings.Setting == true
             local hasNotification = settings.notification == true or settings.Notification == true
             local extraHooks = {}  -- theme hooks owned by this module
 
-       
+            -- Every control registers how to re-apply its saved value, so a profile can be loaded onto the window that
+            -- is already built. Flags that start with "sxh_" belong to the library's own panels and are left out.
             ModuleManager._entries = {}
             local function registerControl(flag, apply, isModule)
                 if type(flag) ~= 'string' or string.sub(flag, 1, 4) == 'sxh_' then
@@ -7334,6 +7381,11 @@ function Library:create_ui()
                 return FeatureContainer
             end
 
+            -- ===================== Mini toggle =====================
+            -- A small toggle row among the controls of a module: like a checkbox, drawn as a little switch.
+            -- settings: { title, flag, default = false, callback = function(state) end }
+            -- Middle click the row to give it a key (Backspace clears it). The state is saved by flag.
+            -- Returns { Set(state), Get(), Toggle(), SetTitle(text) }.
             function ModuleManager:create_mini_toggle(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
                 local MiniManager = { _state = false }
@@ -7534,6 +7586,7 @@ function Library:create_ui()
                 return MiniManager
             end
 
+            -- ===================== Button =====================
             function ModuleManager:create_button(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
 
@@ -7587,6 +7640,11 @@ function Library:create_ui()
                 return Button
             end
 
+            -- ===================== Color Picker =====================
+            -- A row with the name, a chevron and a swatch. Clicking it expands the color picker under the row
+            -- (UI v2 design): a saturation/value area and a hue bar. The color applies while you drag
+            -- and is saved when you let go. Only one picker is open at a time.
+            -- settings: { title, flag, default = Color3, callback = function(color) end }
             function ModuleManager:create_colorpicker(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
 
@@ -7801,6 +7859,8 @@ function Library:create_ui()
                     end
                 end)
 
+                -- The row has fixed heights (header 22, picker 140 more: gap 8 + area 110 + gap 8 + hue bar 14), and the
+                -- module is told about them, so the frame always has room for the whole picker
                 local pickerExtra = 140
                 local isOpen = false
                 local function setOpen(open)
@@ -7830,6 +7890,7 @@ function Library:create_ui()
                     end
                 end)
 
+                -- Keep the row in sync with theme changes (called by Library_SetTheme)
                 table.insert(Library._color_popups, function()
                     Title.TextColor3 = CurrentTheme.TextPrimary
                     Chevron.TextColor3 = CurrentTheme.TextSecondary
@@ -7846,7 +7907,7 @@ function Library:create_ui()
                     return current
                 end
 
-
+                -- Show a color without saving it or calling the callback (the theme editor uses it to follow the theme)
                 function ColorManager:SetSilent(color)
                     current = color
                     hue, saturation, value = color:ToHSV()
@@ -7866,6 +7927,7 @@ function Library:create_ui()
                 return ColorManager
             end
 
+            -- ===================== Section / Group =====================
             function ModuleManager:create_section(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
                 if self._size == 0 then self._size = 11 end
@@ -7903,6 +7965,7 @@ function Library:create_ui()
                 return section
             end
 
+            -- ===================== Player List =====================
             function ModuleManager:create_playerlist(settings: any)
                 local players = {}
                 for _, plr in ipairs(Players:GetPlayers()) do
@@ -7923,14 +7986,15 @@ function Library:create_ui()
                     callback = settings.callback or function() end
                 })
 
+                -- refresh khi có người vào/ra
                 trackedConnect(Players.PlayerAdded, function()
-
+                    -- dropdown không rebuild dễ, chỉ notify
                 end)
 
                 return dd
             end
 
-  
+            -- ===================== Tooltip helper =====================
             function ModuleManager:create_tooltip(guiObject, text)
                 local tip = Instance.new("TextLabel")
                 tip.BackgroundColor3 = Color3.fromRGB(25, 27, 35)
