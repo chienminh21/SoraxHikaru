@@ -1,17 +1,10 @@
---@part core/icons
----------------------------------------------------------------------
--- Icons and images
---   * Lucide icons by name ("trash-2", "alert-circle", "coin"...) -> https://lucide.dev
---   * "rbxassetid://123", a bare asset number, or an image URL (https://...)
---   * a table: { Image = "rbxassetid://...", ImageRectSize = Vector2, ImageRectOffset = Vector2 }
----------------------------------------------------------------------
 local LucideLib = nil
 local lucideTried = false
 local lucideNames = nil
 local lucideCache = {}
 local imageCache = {}
 
--- Old Lucide names that were renamed (the bundled Lucide version may only know one of them)
+
 local ICON_ALIASES = {
     coin = "coins",
     money = "banknote",
@@ -32,8 +25,6 @@ local REVERSE_ALIASES = {}
 for old, new in pairs(ICON_ALIASES) do
     REVERSE_ALIASES[new] = old
 end
-
--- Load the Lucide library once (only when an icon name is used)
 local function getLucide()
     if LucideLib then
         return LucideLib
@@ -72,7 +63,7 @@ local function getLucide()
     return LucideLib
 end
 
--- Returns { Url, ImageRectSize, ImageRectOffset } for a Lucide icon name, or nil
+
 local function lucideAsset(name, size)
     local lib = getLucide()
     if not lib then
@@ -113,7 +104,6 @@ local function hashString(text)
     return string.format("%08x", hash)
 end
 
--- Turns an asset id / number / URL into something an ImageLabel can show (nil if not possible)
 local function resolveImageContent(source)
     if source == nil or source == "" then
         return nil
@@ -132,7 +122,6 @@ local function resolveImageContent(source)
         return "rbxassetid://" .. source
     end
 
-    -- Image from the internet: download once, then load it from the workspace folder
     if string.match(source, "^https?://") then
         if imageCache[source] then
             return imageCache[source]
@@ -163,8 +152,6 @@ local function resolveImageContent(source)
     return nil
 end
 
--- Put an icon on an ImageLabel. `tint` recolors it (Lucide icons are white, so tinting works well).
--- Returns true when something was applied.
 local function applyIcon(label, icon, tint)
     if not label or icon == nil or icon == "" then
         return false
