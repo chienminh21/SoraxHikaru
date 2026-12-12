@@ -1,10 +1,3 @@
--- Auth/KeyWindow.lua
--- The key window (UI only). Dark background, red accent, thin borders.
--- KeyWindow.new(options) returns a controller:
---   SetStatus(text, kind)  kind: "info" | "success" | "error"
---   SetBusy(boolean), Lock(seconds), SetCanCopy(boolean), Destroy(), IsClosed()
--- options.Hooks: OnSubmit(key, remember), OnCopy(index), OnSelect(index), OnSkip(), OnClose()
--- options.Colors can override any color below.
 
 local KeyWindow = {}
 
