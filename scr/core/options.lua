@@ -38,6 +38,20 @@ GG.WatermarkTransparency = GG.WatermarkTransparency or 0  -- 0 = solid, 1 = invi
 GG.WatermarkColor = GG.WatermarkColor or nil        -- optional tint (Color3)
 GG.WatermarkText = GG.WatermarkText or ""           -- optional text next to the icon, "{fps}" shows the FPS ("" = none)
 
+-- Visual features: all of them are OFF unless you set them to true (only the value true turns them on)
+GG.TabHighlight = GG.TabHighlight == true               -- a box that slides to the selected tab
+GG.ModuleGlow = GG.ModuleGlow == true                   -- the border of an enabled module takes the accent color
+GG.SliderBubble = GG.SliderBubble == true               -- a bubble with the value above the knob while a slider is dragged
+GG.ColorPickerAlpha = GG.ColorPickerAlpha == true       -- an alpha bar in every color picker (or alpha = true on one picker)
+GG.NotificationHistory = GG.NotificationHistory == true -- a bell button with the list of past notifications
+GG.ArrayList = GG.ArrayList == true                     -- list of the enabled modules on the screen
+GG.ArrayListPosition = GG.ArrayListPosition or "TopRight"  -- TopLeft | TopRight | BottomLeft | BottomRight
+GG.CommandPalette = GG.CommandPalette == true           -- Ctrl + K opens a palette to jump to any feature or run a command
+GG.CommandPaletteKey = GG.CommandPaletteKey or Enum.KeyCode.K
+GG.ResizableWindow = GG.ResizableWindow == true         -- a handle in the bottom right corner to resize the window
+GG.WindowMinScale = GG.WindowMinScale or 0.6
+GG.WindowMaxScale = GG.WindowMaxScale or 1.6
+
 local UI_NAME = GG.UIName
 local FOLDER_NAME = GG.FolderName
 local GUI_NAME = GG.GuiName
