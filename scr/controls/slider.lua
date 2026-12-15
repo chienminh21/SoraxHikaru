@@ -1,4 +1,4 @@
---@part controls/slider
+
             function ModuleManager:create_slider(settings: any)
 
                 LayoutOrderModule = LayoutOrderModule + 1
@@ -123,6 +123,8 @@
                 Value.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
                 Value.Parent = Slider
 
+                local bubble = createValueBubble(Drag)
+
                 function SliderManager:set_percentage(percentage: number)
                     local rounded_number = 0
 
@@ -140,6 +142,9 @@
     
                     Library._config._flags[settings.flag] = number_threshold
                     Value.Text = number_threshold
+                    if bubble then
+                        bubble.Move(slider_size, number_threshold)
+                    end
     
                     TweenService:Create(Fill, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
                         Size = UDim2.fromOffset(slider_size, Drag.Size.Y.Offset)
@@ -157,6 +162,9 @@
 
                 function SliderManager:input()
                     SliderManager:update()
+                    if bubble then
+                        bubble.Show(true)
+                    end
     
                     Connections['slider_drag_'..settings.flag] = mouse.Move:Connect(function()
                         SliderManager:update()
@@ -169,6 +177,9 @@
     
                         Connections:disconnect('slider_drag_'..settings.flag)
                         Connections:disconnect('slider_input_'..settings.flag)
+                        if bubble then
+                            bubble.Show(false)
+                        end
 
                         if not settings.ignoresaved then
                             Config:save(game.GameId, Library._config);
