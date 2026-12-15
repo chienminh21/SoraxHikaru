@@ -1,6 +1,3 @@
---@part core/value-bubble
--- Value bubble (GG.SliderBubble): a small bubble with the value that follows the knob of a slider while it is dragged.
--- Returns nil when the feature is off, so callers only write `if bubble then ... end`.
 local function createValueBubble(track)
     if not GG.SliderBubble then
         return nil
