@@ -80,8 +80,6 @@
                 UICornerFill.CornerRadius = UDim.new(0, 3)
                 UICornerFill.Parent = Fill
 
-                -- left_color on the left of the fill (default white); the right end moves towards max_color
-                -- (default black) and reaches it when the right thumb is at the maximum
                 local leftColor = settings.left_color or Color3.fromRGB(255, 255, 255)
                 local maxColor = settings.max_color or Color3.fromRGB(0, 0, 0)
                 local FillGradient = Instance.new('UIGradient')
@@ -127,6 +125,8 @@
                 ValueDisplay.TextXAlignment = Enum.TextXAlignment.Right
                 ValueDisplay.TextSize = 10
                 ValueDisplay.Parent = Slider
+
+                local bubble = createValueBubble(Drag)
 
                 local min_val = settings.minimum_value or 0
                 local max_val = settings.maximum_value or 100
@@ -180,6 +180,9 @@
                     else
                         active_thumb = "max"
                     end
+                    if bubble then
+                        bubble.Show(true)
+                    end
                 end)
 
                 trackedConnect(UserInputService.InputChanged, function(input)
@@ -196,12 +199,20 @@
                         RangeSliderManager.max_value = math.clamp(new_value, RangeSliderManager.min_value, max_val)
                     end
                     RangeSliderManager:update_positions(false)
+
+                    if bubble then
+                        local thumbValue = active_thumb == "min" and RangeSliderManager.min_value or RangeSliderManager.max_value
+                        bubble.Move(percentage * Drag.Size.X.Offset, settings.round_number and math.floor(thumbValue) or string.format("%.1f", thumbValue))
+                    end
                 end)
 
                 trackedConnect(UserInputService.InputEnded, function(input)
                     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                         if active_thumb then
                             RangeSliderManager:update_positions(true)
+                            if bubble then
+                                bubble.Show(false)
+                            end
                         end
                         active_thumb = nil
                     end
