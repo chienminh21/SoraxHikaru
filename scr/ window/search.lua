@@ -1,9 +1,4 @@
 --@part window/search
-    ---------------------------------------------------------------
-    -- Search: circle button in the top-right corner of the window (Ctrl+F)
-    -- Finds modules and their controls by name, then jumps to them.
-    -- GG.Search = false hides it, GG.SearchKey changes the key used with Ctrl.
-    ---------------------------------------------------------------
     local SEARCH_MAX_RESULTS = 30
     local SEARCH_ROW_HEIGHT = 38
 
@@ -400,6 +395,7 @@
         end
 
         searchOpen = true
+        Library.CloseNotificationHistory()
         SearchBox.Text = query or ''
         renderResults()
         SearchPanel.Visible = true
