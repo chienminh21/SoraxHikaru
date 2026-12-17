@@ -1,10 +1,5 @@
 --@part controls/color-picker
-            -- ===================== Color Picker =====================
-            -- A row with the name, a chevron and a swatch. Clicking it expands the color picker under the row
-            -- (UI v2 design): a saturation/value area and a hue bar. The color applies while you drag
-            -- and is saved when you let go. Only one picker is open at a time.
-            -- settings: { title, flag, default = Color3, callback = function(color) end }
-            function ModuleManager:create_colorpicker(settings: any)
+     function ModuleManager:create_colorpicker(settings: any)
                 LayoutOrderModule = LayoutOrderModule + 1
 
                 if self._size == 0 then self._size = 11 end
@@ -25,6 +20,17 @@
                 end
 
                 local hue, saturation, value = current:ToHSV()
+
+                -- Alpha bar: alpha = true on this picker, or GG.ColorPickerAlpha = true for all of them (alpha = false opts out).
+                -- The callback then receives the alpha as its second argument.
+                local useAlpha = settings.alpha == true or (settings.alpha == nil and GG.ColorPickerAlpha == true)
+                local alpha = 1
+                if useAlpha and Library:flag_type(settings.flag, "table") then
+                    local savedAlpha = Library._config._flags[settings.flag].A
+                    if type(savedAlpha) == "number" then
+                        alpha = math.clamp(savedAlpha, 0, 1)
+                    end
+                end
                 local ColorManager = {}
 
                 local Row = mk("Frame", {
@@ -73,6 +79,7 @@
                     Position = UDim2.new(1, 0, 0.5, 0),
                     Size = UDim2.fromOffset(56, 18),
                     BackgroundColor3 = current,
+                    BackgroundTransparency = useAlpha and (1 - alpha) or 0,
                     BorderSizePixel = 0,
                 }, Header)
                 mk("UICorner", { CornerRadius = UDim.new(0, 5) }, Swatch)
@@ -156,10 +163,43 @@
                 mk("UICorner", { CornerRadius = UDim.new(0, 3) }, HueKnob)
                 mk("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1 }, HueKnob)
 
+                -- Alpha bar: see through on the left, opaque on the right
+                local AlphaBar, AlphaFill, AlphaKnob
+                if useAlpha then
+                    AlphaBar = mk("Frame", {
+                        Name = "ColorAlpha",
+                        Size = UDim2.new(1, 0, 0, 14),
+                        BackgroundColor3 = Color3.fromRGB(38, 38, 44),
+                        BorderSizePixel = 0,
+                        LayoutOrder = 3,
+                    }, Body)
+                    mk("UICorner", { CornerRadius = UDim.new(0, 7) }, AlphaBar)
+
+                    AlphaFill = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = current, BorderSizePixel = 0 }, AlphaBar)
+                    mk("UICorner", { CornerRadius = UDim.new(0, 7) }, AlphaFill)
+                    mk("UIGradient", {
+                        Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) }),
+                    }, AlphaFill)
+
+                    AlphaKnob = mk("Frame", {
+                        AnchorPoint = Vector2.new(0.5, 0.5),
+                        Size = UDim2.fromOffset(6, 20),
+                        BackgroundColor3 = Color3.new(1, 1, 1),
+                        BorderSizePixel = 0,
+                        ZIndex = 3,
+                    }, AlphaBar)
+                    mk("UICorner", { CornerRadius = UDim.new(0, 3) }, AlphaKnob)
+                    mk("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1 }, AlphaKnob)
+                end
+
                 local function render()
                     Area.BackgroundColor3 = Color3.fromHSV(hue, 1, 1)
                     AreaKnob.Position = UDim2.fromScale(saturation, 1 - value)
                     HueKnob.Position = UDim2.fromScale(hue, 0.5)
+                    if useAlpha then
+                        AlphaKnob.Position = UDim2.fromScale(alpha, 0.5)
+                        AlphaFill.BackgroundColor3 = Color3.fromHSV(hue, saturation, value)
+                    end
                 end
                 render()
 
@@ -167,12 +207,13 @@
                 local function apply(color, saveNow)
                     current = color
                     Swatch.BackgroundColor3 = color
-                    Library._config._flags[settings.flag] = { R = color.R, G = color.G, B = color.B }
+                    Swatch.BackgroundTransparency = useAlpha and (1 - alpha) or 0
+                    Library._config._flags[settings.flag] = { R = color.R, G = color.G, B = color.B, A = useAlpha and alpha or nil }
                     if saveNow then
                         Config:save(game.GameId, Library._config)
                     end
                     if settings.callback then
-                        settings.callback(color)
+                        settings.callback(color, alpha)
                     end
                 end
 
@@ -187,6 +228,8 @@
                         value = 1 - math.clamp((position.Y - Area.AbsolutePosition.Y) / math.max(Area.AbsoluteSize.Y, 1), 0, 1)
                     elseif dragMode == "hue" then
                         hue = math.clamp((position.X - HueBar.AbsolutePosition.X) / math.max(HueBar.AbsoluteSize.X, 1), 0, 1)
+                    elseif dragMode == "alpha" then
+                        alpha = math.clamp((position.X - AlphaBar.AbsolutePosition.X) / math.max(AlphaBar.AbsoluteSize.X, 1), 0, 1)
                     else
                         return
                     end
@@ -206,6 +249,14 @@
                         update(input.Position)
                     end
                 end)
+                if AlphaBar then
+                    AlphaBar.InputBegan:Connect(function(input)
+                        if isPress(input) then
+                            dragMode = "alpha"
+                            update(input.Position)
+                        end
+                    end)
+                end
                 trackedConnect(UserInputService.InputChanged, function(input)
                     if dragMode and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
                         update(input.Position)
@@ -220,7 +271,7 @@
 
                 -- The row has fixed heights (header 22, picker 140 more: gap 8 + area 110 + gap 8 + hue bar 14), and the
                 -- module is told about them, so the frame always has room for the whole picker
-                local pickerExtra = 140
+                local pickerExtra = useAlpha and 162 or 140  -- the alpha bar adds a gap (8) and a bar (14)
                 local isOpen = false
                 local function setOpen(open)
                     if open == isOpen then
@@ -256,8 +307,11 @@
                     SwatchStroke.Color = CurrentTheme.Stroke
                 end)
 
-                function ColorManager:Set(color)
+                function ColorManager:Set(color, newAlpha)
                     hue, saturation, value = color:ToHSV()
+                    if useAlpha and type(newAlpha) == "number" then
+                        alpha = math.clamp(newAlpha, 0, 1)
+                    end
                     render()
                     apply(color, true)
                 end
@@ -266,21 +320,32 @@
                     return current
                 end
 
+                -- 1 is opaque. Always 1 when the picker has no alpha bar.
+                function ColorManager:GetAlpha()
+                    return alpha
+                end
+
                 -- Show a color without saving it or calling the callback (the theme editor uses it to follow the theme)
-                function ColorManager:SetSilent(color)
+                function ColorManager:SetSilent(color, newAlpha)
                     current = color
                     hue, saturation, value = color:ToHSV()
+                    if useAlpha and type(newAlpha) == "number" then
+                        alpha = math.clamp(newAlpha, 0, 1)
+                    end
                     render()
                     Swatch.BackgroundColor3 = color
+                    Swatch.BackgroundTransparency = useAlpha and (1 - alpha) or 0
                 end
 
                 registerControl(settings.flag, function()
                     local saved = Library._config._flags[settings.flag]
                     local color = settings.default or Color3.fromRGB(99, 102, 241)
+                    local savedAlpha = 1
                     if type(saved) == 'table' and saved.R then
                         color = Color3.new(saved.R, saved.G, saved.B)
+                        savedAlpha = type(saved.A) == 'number' and saved.A or 1
                     end
-                    ColorManager:Set(color)
+                    ColorManager:Set(color, savedAlpha)
                 end, false)
 
                 return ColorManager
