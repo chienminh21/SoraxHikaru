@@ -35,11 +35,38 @@ local function readNotifyOptions(settings)
     }
 end
 
+-- History (GG.NotificationHistory = true): the last notifications are remembered, whatever the style was.
+-- Without the config nothing is recorded.
+local HISTORY_LIMIT = 100
+local historyListeners = {}
+Notify.History = {}   -- oldest first: { title, text, type, time, mode }
+Notify.Unread = 0
+
+local function fireHistoryChanged()
+    for _, listener in ipairs(table.clone(historyListeners)) do
+        listener()
+    end
+end
+
+local function recordNotification(settings, mode)
+    if not GG.NotificationHistory then
+        return
+    end
+    table.insert(Notify.History, { title = settings.title, text = settings.text, type = settings.type, time = os.time(), mode = mode })
+    if #Notify.History > HISTORY_LIMIT then
+        table.remove(Notify.History, 1)
+    end
+    Notify.Unread += 1
+    fireHistoryChanged()
+end
+
 -- The one entry point: every notification of every style goes through here
 function Notify.Send(settings)
     settings = readNotifyOptions(settings)
 
     local mode = getNotifyMode()
+    recordNotification(settings, mode)
+
     if mode == "dynamic" then
         return sendDynamic(settings)
     end
@@ -137,6 +164,48 @@ end
 function Library.GetDynamicIsland()
     return getDynamicIsland()
 end
+
+-- Notification history. Everything here needs GG.NotificationHistory = true (the list stays empty without it).
+function Library.GetNotificationHistory()
+    local copy = {}
+    for index, entry in ipairs(Notify.History) do
+        copy[index] = table.clone(entry)
+    end
+    return copy
+end
+
+function Library.GetUnreadNotifications()
+    return Notify.Unread
+end
+
+function Library.MarkNotificationsRead()
+    Notify.Unread = 0
+    fireHistoryChanged()
+end
+
+function Library.ClearNotificationHistory()
+    table.clear(Notify.History)
+    Notify.Unread = 0
+    fireHistoryChanged()
+end
+
+-- callback() runs when the history changes. Returns a function that stops it.
+function Library.OnNotificationHistory(callback)
+    table.insert(historyListeners, callback)
+    return function()
+        local position = table.find(historyListeners, callback)
+        if position then
+            table.remove(historyListeners, position)
+        end
+    end
+end
+
+-- The panel exists only with the config; these are replaced when the window is built
+function Library.OpenNotificationHistory()
+    warn("[Sora x Hikaru] set GG.NotificationHistory = true to use the notification history")
+end
+
+function Library.CloseNotificationHistory() end
 
 function Library.GetNotifyMode()
     return getNotifyMode()
