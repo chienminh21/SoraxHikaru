@@ -206,6 +206,7 @@
 
             -- Everything this module added outside its own frame
             function ModuleManager._cleanup_extras()
+                Library._arraylist_set(settings.flag, nil, false)
                 for _, entry in ipairs(ModuleManager._entries) do
                     local position = table.find(Library._controls, entry)
                     if position then
@@ -240,6 +241,8 @@
                 Toggle.BackgroundColor3 = CurrentTheme.Accent
                 Circle.BackgroundColor3 = CurrentTheme.Accent
                 Circle.Position = UDim2.fromScale(0.53, 0.5)
+                paintModuleGlow(true, false)
+                Library._arraylist_set(settings.flag, settings.title or settings.flag, true)
             end
 
             if hasSetting then
