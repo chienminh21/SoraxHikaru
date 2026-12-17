@@ -59,11 +59,11 @@
 
         if self._device == 'Mobile' or self._device == 'Unknown' then
             self:get_screen_scale()
-            UIScale.Scale = self._ui_scale
+            self._apply_window_scale()
     
             Connections['ui_scale'] = workspace.CurrentCamera:GetPropertyChangedSignal('ViewportSize'):Connect(function()
                 self:get_screen_scale()
-                UIScale.Scale = self._ui_scale
+                self._apply_window_scale()
             end)
         end
     
@@ -87,22 +87,30 @@
     end
 
     function self:update_tabs(tab: TextButton)
+        local highlight = GG.TabHighlight == true  -- the box slides, so the buttons themselves stay transparent
+
         for index, object in Tabs:GetChildren() do
             if object.Name ~= 'Tab' then
                 continue
             end
 
             if object == tab then
-                if object.BackgroundTransparency ~= 0.5 then
-                    local offset = object.LayoutOrder * (0.113 / 1.3)
+                if not object:GetAttribute('TabSelected') then
+                    object:SetAttribute('TabSelected', true)
 
-                    TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                        Position = UDim2.fromScale(0.026, 0.135 + offset)
-                    }):Play()    
+                    if highlight then
+                        self:move_tab_highlight(object.LayoutOrder, true)
+                    else
+                        local offset = object.LayoutOrder * (0.113 / 1.3)
 
-                    TweenService:Create(object, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                        BackgroundTransparency = 0.5
-                    }):Play()
+                        TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                            Position = UDim2.fromScale(0.026, 0.135 + offset)
+                        }):Play()
+
+                        TweenService:Create(object, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                            BackgroundTransparency = 0.5
+                        }):Play()
+                    end
 
                     TweenService:Create(object.TextLabel, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
                         TextTransparency = 0.2,
@@ -122,7 +130,9 @@
                 continue
             end
 
-            if object.BackgroundTransparency ~= 1 then
+            if object:GetAttribute('TabSelected') then
+                object:SetAttribute('TabSelected', false)
+
                 TweenService:Create(object, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
                     BackgroundTransparency = 1
                 }):Play()
@@ -179,9 +189,13 @@
         end
 
         if selected then
-            TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                Position = UDim2.fromScale(0.026, 0.135 + selected.Frame.LayoutOrder * (0.113 / 1.3))
-            }):Play()
+            if GG.TabHighlight then
+                self:move_tab_highlight(selected.Frame.LayoutOrder, true)
+            else
+                TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                    Position = UDim2.fromScale(0.026, 0.135 + selected.Frame.LayoutOrder * (0.113 / 1.3))
+                }):Play()
+            end
         end
     end
 
