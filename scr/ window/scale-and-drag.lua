@@ -6,6 +6,15 @@
     Library._ui = MainGui  --  colorpicker 
 
     local function on_drag(input: InputObject, process: boolean)
+        local handle = Library._resize_handle
+        if handle and handle.Parent then
+            local corner, size = handle.AbsolutePosition, handle.AbsoluteSize
+            if input.Position.X >= corner.X and input.Position.X <= corner.X + size.X
+                and input.Position.Y >= corner.Y and input.Position.Y <= corner.Y + size.Y then
+                return
+            end
+        end
+
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then 
             self._dragging = true
             self._drag_start = input.Position
@@ -52,5 +61,6 @@
             Library._floating_gui = nil
         end
         Notify.ResetDynamic()
+        Library.DestroyArrayList()
     end)
 
