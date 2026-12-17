@@ -73,6 +73,18 @@
                 end
             end
 
+            -- GG.ModuleGlow: the border of an enabled module takes the accent color
+            local function paintModuleGlow(active, animate)
+                if not GG.ModuleGlow then
+                    return
+                end
+                Module:SetAttribute('Active', active)
+                TweenService:Create(UIStroke, TweenInfo.new(animate and 0.4 or 0, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                    Color = active and CurrentTheme.Accent or CurrentTheme.Stroke,
+                    Transparency = active and 0.15 or 0.5,
+                }):Play()
+            end
+
             function ModuleManager:change_state(state: boolean)
                 self._state = state
 
@@ -121,6 +133,9 @@
 
                 Library._config._flags[settings.flag] = self._state
                 Config:save(game.GameId, Library._config)
+
+                paintModuleGlow(self._state, true)
+                Library._arraylist_set(settings.flag, settings.title or settings.flag, self._state)
 
                 if self._status_hook then
                     self._status_hook()
