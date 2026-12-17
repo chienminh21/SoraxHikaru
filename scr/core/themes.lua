@@ -1,5 +1,5 @@
 --@part core/themes
--- Theme Colors (Light and Dark are built in, add your own with GG.Themes or Library.AddTheme)
+-- 
 local Theme = {
     Light = {
         Background = Color3.fromRGB(245, 247, 250),
@@ -129,9 +129,9 @@ if not Theme[GG.Theme] then
 end
 applyThemeColors(CurrentTheme, Theme[GG.Theme])
 
--- Repaints everything that is already on screen with the colors in CurrentTheme
+
 local function repaintTheme()
-    -- Color picker popups are parented separately from the main interface.
+
     for index = #Library._color_popups, 1, -1 do
         local updatePopupTheme = Library._color_popups[index]
         if updatePopupTheme then
@@ -161,11 +161,11 @@ local function repaintTheme()
             if name == "Module" and obj:IsA("Frame") then
                 obj.BackgroundColor3 = CurrentTheme.ModuleBackground
                 local st = obj:FindFirstChildOfClass("UIStroke")
-                if st then st.Color = CurrentTheme.Stroke end
+                if st then st.Color = obj:GetAttribute("Active") and CurrentTheme.Accent or CurrentTheme.Stroke end
             elseif name == "Paragraph" or name == "Text" then
                 obj.BackgroundColor3 = CurrentTheme.Card
             elseif name == "ControlDivider" then
-                -- the divider control follows the UI text color
+   
                 obj.BackgroundColor3 = CurrentTheme.TextPrimary
             elseif name == "Divider" and obj:IsA("Frame") then
                 obj.BackgroundColor3 = CurrentTheme.Stroke
@@ -176,7 +176,7 @@ local function repaintTheme()
                 obj.TextColor3 = CurrentTheme.TextPrimary
             elseif obj:IsA("TextLabel") or obj:IsA("TextBox") then
                 if name == "ClientName" then
-                    -- with the galactic effect the text stays white and the gradient does the coloring
+             
                     if not GG.GalacticText then
                         obj.TextColor3 = CurrentTheme.Accent
                     end
@@ -185,7 +185,7 @@ local function repaintTheme()
                 elseif name == "Description" or name == "Value" or name == "CurrentOption" then
                     obj.TextColor3 = CurrentTheme.TextSecondary
                 elseif name ~= "Option" and name ~= "KeybindLabel" then
-                    -- general labels
+            
                     if obj.TextTransparency < 0.5 then
                         obj.TextColor3 = CurrentTheme.TextPrimary
                     end
@@ -200,13 +200,12 @@ local function repaintTheme()
         end
     end
 
-    -- Extra pieces (info card, key hint, watermark pill...) repaint themselves here
     for _, hook in ipairs(Library._theme_hooks or {}) do
         pcall(hook)
     end
 end
 
--- Switch to any registered theme: "Dark", "Light" or a custom one
+
 function Library_SetTheme(name)
     if not Theme[name] then
         name = "Dark"
