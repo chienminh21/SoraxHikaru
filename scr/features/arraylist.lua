@@ -1,8 +1,4 @@
 --@part features/arraylist
--- Array list (GG.ArrayList = true): the enabled modules, listed in a corner of the screen, longest name first.
--- It lives in its own ScreenGui. Without the config nothing is created and the functions below do nothing.
---   Library.SetArrayList(true / false)   show or hide it (the choice is saved)
---   Library.SetArrayListPosition("TopRight" | "TopLeft" | "BottomLeft" | "BottomRight")   (saved)
 local ARRAY_CORNERS = {
     TopLeft = { anchor = Vector2.new(0, 0), x = 1, y = 1 },
     TopRight = { anchor = Vector2.new(1, 0), x = -1, y = 1 },
