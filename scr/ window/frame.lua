@@ -115,6 +115,69 @@ function Library:create_ui()
     local UICorner = Instance.new('UICorner')
     UICorner.CornerRadius = UDim.new(1, 0)
     UICorner.Parent = Pin
+
+    -- GG.TabHighlight: a box that slides to the selected tab. The pin becomes its left edge.
+    -- The box lives in a clipping frame with the size of the tab list, so it never leaves the list.
+    local TabHighlight = nil
+    if GG.TabHighlight then
+        local TabsClip = Instance.new('Frame')
+        TabsClip.Name = 'TabsClip'
+        TabsClip.BackgroundTransparency = 1
+        TabsClip.BorderSizePixel = 0
+        TabsClip.ClipsDescendants = true
+        TabsClip.Position = Tabs.Position
+        TabsClip.Size = Tabs.Size
+        TabsClip.ZIndex = 1
+        TabsClip.Parent = Handler
+        Tabs.ZIndex = 2
+
+        TabHighlight = Instance.new('Frame')
+        TabHighlight.Name = 'TabHighlight'
+        TabHighlight.Size = UDim2.fromOffset(129, 38)
+        TabHighlight.BackgroundColor3 = CurrentTheme.Accent
+        TabHighlight.BackgroundTransparency = 0.88
+        TabHighlight.BorderSizePixel = 0
+        TabHighlight.Visible = false -- until a tab is selected
+        TabHighlight.Parent = TabsClip
+
+        local HighlightCorner = Instance.new('UICorner')
+        HighlightCorner.CornerRadius = UDim.new(0, 5)
+        HighlightCorner.Parent = TabHighlight
+
+        Pin.AnchorPoint = Vector2.new(0, 0.5)
+        Pin.Position = UDim2.new(0, 3, 0.5, 0)
+        Pin.Parent = TabHighlight
+
+        table.insert(Library._theme_hooks, function()
+            TabHighlight.BackgroundColor3 = CurrentTheme.Accent
+        end)
+    end
+
+    -- Slides the box to the tab with this LayoutOrder (every tab is 38 px high with 4 px between them)
+    function self:move_tab_highlight(order, animate)
+        if not TabHighlight then
+            return
+        end
+        self._highlight_order = order
+        TabHighlight.Visible = true
+
+        local position = UDim2.fromOffset(0, order * 42 - Tabs.CanvasPosition.Y)
+        if animate then
+            TweenService:Create(TabHighlight, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                Position = position
+            }):Play()
+        else
+            TabHighlight.Position = position
+        end
+    end
+
+    if TabHighlight then
+        Tabs:GetPropertyChangedSignal('CanvasPosition'):Connect(function()
+            if self._highlight_order then
+                self:move_tab_highlight(self._highlight_order, false)
+            end
+        end)
+    end
     
     local Icon = Instance.new('ImageLabel')
     Icon.ImageColor3 = CurrentTheme.Accent
