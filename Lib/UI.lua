@@ -37,6 +37,20 @@ GG.WatermarkTransparency = GG.WatermarkTransparency or 0  -- 0 = solid, 1 = invi
 GG.WatermarkColor = GG.WatermarkColor or nil        -- optional tint (Color3)
 GG.WatermarkText = GG.WatermarkText or ""           -- optional text next to the icon, "{fps}" shows the FPS ("" = none)
 
+-- Visual features: all of them are OFF unless you set them to true (only the value true turns them on)
+GG.TabHighlight = GG.TabHighlight == true               -- a box that slides to the selected tab
+GG.ModuleGlow = GG.ModuleGlow == true                   -- the border of an enabled module takes the accent color
+GG.SliderBubble = GG.SliderBubble == true               -- a bubble with the value above the knob while a slider is dragged
+GG.ColorPickerAlpha = GG.ColorPickerAlpha == true       -- an alpha bar in every color picker (or alpha = true on one picker)
+GG.NotificationHistory = GG.NotificationHistory == true -- a bell button with the list of past notifications
+GG.ArrayList = GG.ArrayList == true                     -- list of the enabled modules on the screen
+GG.ArrayListPosition = GG.ArrayListPosition or "TopRight"  -- TopLeft | TopRight | BottomLeft | BottomRight
+GG.CommandPalette = GG.CommandPalette == true           -- Ctrl + K opens a palette to jump to any feature or run a command
+GG.CommandPaletteKey = GG.CommandPaletteKey or Enum.KeyCode.K
+GG.ResizableWindow = GG.ResizableWindow == true         -- a handle in the bottom right corner to resize the window
+GG.WindowMinScale = GG.WindowMinScale or 0.6
+GG.WindowMaxScale = GG.WindowMaxScale or 1.6
+
 local UI_NAME = GG.UIName
 local FOLDER_NAME = GG.FolderName
 local GUI_NAME = GG.GuiName
@@ -227,7 +241,7 @@ local function repaintTheme()
             if name == "Module" and obj:IsA("Frame") then
                 obj.BackgroundColor3 = CurrentTheme.ModuleBackground
                 local st = obj:FindFirstChildOfClass("UIStroke")
-                if st then st.Color = CurrentTheme.Stroke end
+                if st then st.Color = obj:GetAttribute("Active") and CurrentTheme.Accent or CurrentTheme.Stroke end
             elseif name == "Paragraph" or name == "Text" then
                 obj.BackgroundColor3 = CurrentTheme.Card
             elseif name == "ControlDivider" then
@@ -542,6 +556,60 @@ local function applyIcon(label, icon, tint)
     end
 
     return false
+end
+
+-- Value bubble (GG.SliderBubble): a small bubble with the value that follows the knob of a slider while it is dragged.
+-- Returns nil when the feature is off, so callers only write `if bubble then ... end`.
+local function createValueBubble(track)
+    if not GG.SliderBubble then
+        return nil
+    end
+
+    local frame = mk('Frame', {
+        Name = 'ValueBubble',
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.fromOffset(0, -4),
+        Size = UDim2.fromOffset(40, 16),
+        BackgroundColor3 = CurrentTheme.Card,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ZIndex = 20,
+    }, track)
+    mk('UICorner', { CornerRadius = UDim.new(0, 5) }, frame)
+    local outline = mk('UIStroke', { Color = CurrentTheme.Accent, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, frame)
+    local label = mk('TextLabel', {
+        Name = 'BubbleText',
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        FontFace = Font.new('rbxasset://fonts/families/GothamSSm.json', Enum.FontWeight.SemiBold, Enum.FontStyle.Normal),
+        TextSize = 10,
+        TextColor3 = CurrentTheme.TextPrimary,
+        TextTransparency = 1,
+        ZIndex = 21,
+    }, frame)
+
+    local bubble = {}
+
+    -- x: pixels from the left of the track
+    function bubble.Move(x, text)
+        frame.Position = UDim2.fromOffset(math.clamp(x, 20, track.Size.X.Offset - 20), -4)
+        label.Text = tostring(text)
+    end
+
+    function bubble.Show(visible)
+        if visible then
+            -- colors are read now, so a theme change between two drags is honored
+            frame.BackgroundColor3 = CurrentTheme.Card
+            outline.Color = CurrentTheme.Accent
+            label.TextColor3 = CurrentTheme.TextPrimary
+        end
+        local info = TweenInfo.new(0.15)
+        TweenService:Create(frame, info, { BackgroundTransparency = visible and 0.05 or 1 }):Play()
+        TweenService:Create(outline, info, { Transparency = visible and 0.4 or 1 }):Play()
+        TweenService:Create(label, info, { TextTransparency = visible and 0 or 1 }):Play()
+    end
+
+    return bubble
 end
 
 local Connections = setmetatable({
@@ -1650,6 +1718,301 @@ local function createFloatingCard(options)
     return { frame = frame, button = button, connections = connections }
 end
 
+-- Array list (GG.ArrayList = true): the enabled modules, listed in a corner of the screen, longest name first.
+-- It lives in its own ScreenGui. Without the config nothing is created and the functions below do nothing.
+--   Library.SetArrayList(true / false)   show or hide it (the choice is saved)
+--   Library.SetArrayListPosition("TopRight" | "TopLeft" | "BottomLeft" | "BottomRight")   (saved)
+local ARRAY_CORNERS = {
+    TopLeft = { anchor = Vector2.new(0, 0), x = 1, y = 1 },
+    TopRight = { anchor = Vector2.new(1, 0), x = -1, y = 1 },
+    BottomLeft = { anchor = Vector2.new(0, 1), x = 1, y = -1 },
+    BottomRight = { anchor = Vector2.new(1, 1), x = -1, y = -1 },
+}
+
+local arrayGui = nil
+local arrayHolder = nil
+local arrayLayout = nil
+local arrayEntries = {}  -- [key] = { item, label, bar }
+local arrayThemeHook = nil
+
+local function arrayPosition()
+    local saved = Library._config._library.arraylist_position
+    if ARRAY_CORNERS[saved] then
+        return saved
+    end
+    return ARRAY_CORNERS[GG.ArrayListPosition] and GG.ArrayListPosition or "TopRight"
+end
+
+local function arrayVisible()
+    return Library._config._library.arraylist_visible ~= false
+end
+
+-- Titles can contain rich text tags
+local function plainTitle(text)
+    return (string.gsub(tostring(text), "<[^>]+>", ""))
+end
+
+local function placeArrayEntry(entry, corner)
+    local onRight = corner.x == -1
+    entry.label.TextXAlignment = onRight and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left
+    entry.bar.AnchorPoint = Vector2.new(onRight and 1 or 0, 0)
+    entry.bar.Position = UDim2.fromScale(onRight and 1 or 0, 0)
+end
+
+local function placeArrayList()
+    local corner = ARRAY_CORNERS[arrayPosition()]
+    arrayHolder.AnchorPoint = corner.anchor
+    arrayHolder.Position = UDim2.new(corner.anchor.X, 10 * corner.x, corner.anchor.Y, 10 * corner.y)
+    arrayLayout.HorizontalAlignment = corner.x == -1 and Enum.HorizontalAlignment.Right or Enum.HorizontalAlignment.Left
+    for _, entry in pairs(arrayEntries) do
+        placeArrayEntry(entry, corner)
+    end
+end
+
+local function buildArrayList()
+    if arrayGui and arrayGui.Parent then
+        return
+    end
+
+    arrayGui = mk("ScreenGui", {
+        Name = GUI_NAME .. "_ArrayList",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 40,
+        Enabled = arrayVisible(),
+    }, getGuiParent())
+    arrayHolder = mk("Frame", {
+        Name = "Holder",
+        BackgroundTransparency = 1,
+        Size = UDim2.fromOffset(240, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, arrayGui)
+    arrayLayout = mk("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, arrayHolder)
+    placeArrayList()
+
+    arrayThemeHook = function()
+        for _, entry in pairs(arrayEntries) do
+            entry.item.BackgroundColor3 = CurrentTheme.Card
+            entry.label.TextColor3 = CurrentTheme.TextPrimary
+            entry.bar.BackgroundColor3 = CurrentTheme.Accent
+        end
+    end
+    table.insert(Library._theme_hooks, arrayThemeHook)
+end
+
+-- Called by the modules when they switch on or off (and when they are removed)
+function Library._arraylist_set(key, title, active)
+    if not GG.ArrayList then
+        return
+    end
+
+    if active then
+        if arrayEntries[key] then
+            return
+        end
+        buildArrayList()
+
+        local text = plainTitle(title)
+        local width = math.floor(TextService:GetTextSize(text, 12, Enum.Font.GothamSemibold, Vector2.new(400, 20)).X) + 18
+        local item = mk("Frame", {
+            Name = "ArrayItem",
+            Size = UDim2.fromOffset(width, 20),
+            BackgroundColor3 = CurrentTheme.Card,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            LayoutOrder = -width, -- the longest name first
+        }, arrayHolder)
+        mk("UICorner", { CornerRadius = UDim.new(0, 4) }, item)
+        local bar = mk("Frame", {
+            Name = "ArrayBar",
+            Size = UDim2.new(0, 2, 1, 0),
+            BackgroundColor3 = CurrentTheme.Accent,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+        }, item)
+        local label = mk("TextLabel", {
+            Name = "ArrayLabel",
+            Position = UDim2.fromOffset(8, 0),
+            Size = UDim2.new(1, -16, 1, 0),
+            BackgroundTransparency = 1,
+            FontFace = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal),
+            TextSize = 12,
+            TextColor3 = CurrentTheme.TextPrimary,
+            TextTransparency = 1,
+            Text = text,
+        }, item)
+
+        local entry = { item = item, label = label, bar = bar }
+        arrayEntries[key] = entry
+        placeArrayEntry(entry, ARRAY_CORNERS[arrayPosition()])
+
+        local info = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+        TweenService:Create(item, info, { BackgroundTransparency = 0.35 }):Play()
+        TweenService:Create(bar, info, { BackgroundTransparency = 0 }):Play()
+        TweenService:Create(label, info, { TextTransparency = 0 }):Play()
+    else
+        local entry = arrayEntries[key]
+        if not entry then
+            return
+        end
+        arrayEntries[key] = nil
+
+        local info = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+        TweenService:Create(entry.item, info, { BackgroundTransparency = 1 }):Play()
+        TweenService:Create(entry.bar, info, { BackgroundTransparency = 1 }):Play()
+        TweenService:Create(entry.label, info, { TextTransparency = 1 }):Play()
+        task.delay(0.25, function()
+            entry.item:Destroy()
+        end)
+    end
+end
+
+function Library.SetArrayList(state)
+    if not GG.ArrayList then
+        warn("[Sora x Hikaru] set GG.ArrayList = true to use the array list")
+        return false
+    end
+    Library._config._library.arraylist_visible = state and true or false
+    Config:save(game.GameId, Library._config)
+    buildArrayList()
+    arrayGui.Enabled = state and true or false
+    return true
+end
+
+function Library.GetArrayList()
+    return GG.ArrayList == true and arrayVisible()
+end
+
+function Library.SetArrayListPosition(position)
+    if not GG.ArrayList then
+        warn("[Sora x Hikaru] set GG.ArrayList = true to use the array list")
+        return false
+    end
+    if not ARRAY_CORNERS[position] then
+        warn("[Sora x Hikaru] unknown array list position: " .. tostring(position))
+        return false
+    end
+    Library._config._library.arraylist_position = position
+    Config:save(game.GameId, Library._config)
+    buildArrayList()
+    placeArrayList()
+    return true
+end
+
+-- Window destroyed: remove the list
+function Library.DestroyArrayList()
+    if arrayThemeHook then
+        local position = table.find(Library._theme_hooks, arrayThemeHook)
+        if position then
+            table.remove(Library._theme_hooks, position)
+        end
+        arrayThemeHook = nil
+    end
+    if arrayGui then
+        arrayGui:Destroy()
+        arrayGui, arrayHolder, arrayLayout = nil, nil, nil
+    end
+    table.clear(arrayEntries)
+end
+
+-- Commands (GG.CommandPalette = true): things the command palette (Ctrl + K) can run besides jumping to a feature.
+--   Library.AddCommand({ Name = "Reload profile", Description = "Loads the active profile", Keywords = "load", Callback = function() end })
+--   Library.RemoveCommand("Reload profile")
+-- The palette also offers built-in commands (go to a tab, change theme, notification style, load a profile...).
+local extraCommands = {}
+
+function Library.AddCommand(definition)
+    if type(definition) ~= "table" or type(definition.Name) ~= "string" or definition.Name == "" or type(definition.Callback) ~= "function" then
+        warn("[Sora x Hikaru] AddCommand needs a table with a Name and a Callback function")
+        return false
+    end
+    for index, command in ipairs(extraCommands) do
+        if command.Name == definition.Name then
+            table.remove(extraCommands, index)
+            break
+        end
+    end
+    table.insert(extraCommands, {
+        Name = definition.Name,
+        Description = definition.Description or "",
+        Keywords = definition.Keywords or "",
+        Callback = definition.Callback,
+    })
+    return true
+end
+
+function Library.RemoveCommand(name)
+    for index, command in ipairs(extraCommands) do
+        if command.Name == name then
+            table.remove(extraCommands, index)
+            return true
+        end
+    end
+    return false
+end
+
+function Library._get_extra_commands()
+    return table.clone(extraCommands)
+end
+
+-- Every word of the query must appear in the name, description or keywords. Names that equal or start with the
+-- query come first, then names that contain it; ties keep their order. Returns a new list, best first.
+function Library._rank_commands(list, query)
+    local terms = {}
+    for term in string.gmatch(string.lower(query or ""), "%S+") do
+        table.insert(terms, term)
+    end
+
+    local scored = {}
+    for order, command in ipairs(list) do
+        local name = string.lower(command.Name)
+        local haystack = name .. " " .. string.lower(command.Description or "") .. " " .. string.lower(command.Keywords or "")
+
+        local matches = true
+        for _, term in ipairs(terms) do
+            if not string.find(haystack, term, 1, true) then
+                matches = false
+                break
+            end
+        end
+
+        if matches then
+            local score = 1
+            local first = terms[1]
+            if first then
+                if name == string.lower(query) then
+                    score = 5
+                elseif string.sub(name, 1, #first) == first then
+                    score = 4
+                elseif string.find(name, first, 1, true) then
+                    score = 2
+                end
+            end
+            table.insert(scored, { command = command, score = score, order = order })
+        end
+    end
+
+    table.sort(scored, function(left, right)
+        if left.score ~= right.score then
+            return left.score > right.score
+        end
+        return left.order < right.order
+    end)
+
+    local result = {}
+    for index, item in ipairs(scored) do
+        result[index] = item.command
+    end
+    return result
+end
+
+-- The palette is replaced when the window is built with GG.CommandPalette = true
+function Library.OpenCommandPalette()
+    warn("[Sora x Hikaru] set GG.CommandPalette = true to use the command palette")
+end
+
+function Library.CloseCommandPalette() end
+
 --  Notification 
 local Notify = {}
 local MAX_VISIBLE = 5
@@ -2149,11 +2512,38 @@ local function readNotifyOptions(settings)
     }
 end
 
+-- History (GG.NotificationHistory = true): the last notifications are remembered, whatever the style was.
+-- Without the config nothing is recorded.
+local HISTORY_LIMIT = 100
+local historyListeners = {}
+Notify.History = {}   -- oldest first: { title, text, type, time, mode }
+Notify.Unread = 0
+
+local function fireHistoryChanged()
+    for _, listener in ipairs(table.clone(historyListeners)) do
+        listener()
+    end
+end
+
+local function recordNotification(settings, mode)
+    if not GG.NotificationHistory then
+        return
+    end
+    table.insert(Notify.History, { title = settings.title, text = settings.text, type = settings.type, time = os.time(), mode = mode })
+    if #Notify.History > HISTORY_LIMIT then
+        table.remove(Notify.History, 1)
+    end
+    Notify.Unread += 1
+    fireHistoryChanged()
+end
+
 -- The one entry point: every notification of every style goes through here
 function Notify.Send(settings)
     settings = readNotifyOptions(settings)
 
     local mode = getNotifyMode()
+    recordNotification(settings, mode)
+
     if mode == "dynamic" then
         return sendDynamic(settings)
     end
@@ -2251,6 +2641,48 @@ end
 function Library.GetDynamicIsland()
     return getDynamicIsland()
 end
+
+-- Notification history. Everything here needs GG.NotificationHistory = true (the list stays empty without it).
+function Library.GetNotificationHistory()
+    local copy = {}
+    for index, entry in ipairs(Notify.History) do
+        copy[index] = table.clone(entry)
+    end
+    return copy
+end
+
+function Library.GetUnreadNotifications()
+    return Notify.Unread
+end
+
+function Library.MarkNotificationsRead()
+    Notify.Unread = 0
+    fireHistoryChanged()
+end
+
+function Library.ClearNotificationHistory()
+    table.clear(Notify.History)
+    Notify.Unread = 0
+    fireHistoryChanged()
+end
+
+-- callback() runs when the history changes. Returns a function that stops it.
+function Library.OnNotificationHistory(callback)
+    table.insert(historyListeners, callback)
+    return function()
+        local position = table.find(historyListeners, callback)
+        if position then
+            table.remove(historyListeners, position)
+        end
+    end
+end
+
+-- The panel exists only with the config; these are replaced when the window is built
+function Library.OpenNotificationHistory()
+    warn("[Sora x Hikaru] set GG.NotificationHistory = true to use the notification history")
+end
+
+function Library.CloseNotificationHistory() end
 
 function Library.GetNotifyMode()
     return getNotifyMode()
@@ -2419,6 +2851,69 @@ function Library:create_ui()
     local UICorner = Instance.new('UICorner')
     UICorner.CornerRadius = UDim.new(1, 0)
     UICorner.Parent = Pin
+
+    -- GG.TabHighlight: a box that slides to the selected tab. The pin becomes its left edge.
+    -- The box lives in a clipping frame with the size of the tab list, so it never leaves the list.
+    local TabHighlight = nil
+    if GG.TabHighlight then
+        local TabsClip = Instance.new('Frame')
+        TabsClip.Name = 'TabsClip'
+        TabsClip.BackgroundTransparency = 1
+        TabsClip.BorderSizePixel = 0
+        TabsClip.ClipsDescendants = true
+        TabsClip.Position = Tabs.Position
+        TabsClip.Size = Tabs.Size
+        TabsClip.ZIndex = 1
+        TabsClip.Parent = Handler
+        Tabs.ZIndex = 2
+
+        TabHighlight = Instance.new('Frame')
+        TabHighlight.Name = 'TabHighlight'
+        TabHighlight.Size = UDim2.fromOffset(129, 38)
+        TabHighlight.BackgroundColor3 = CurrentTheme.Accent
+        TabHighlight.BackgroundTransparency = 0.88
+        TabHighlight.BorderSizePixel = 0
+        TabHighlight.Visible = false -- until a tab is selected
+        TabHighlight.Parent = TabsClip
+
+        local HighlightCorner = Instance.new('UICorner')
+        HighlightCorner.CornerRadius = UDim.new(0, 5)
+        HighlightCorner.Parent = TabHighlight
+
+        Pin.AnchorPoint = Vector2.new(0, 0.5)
+        Pin.Position = UDim2.new(0, 3, 0.5, 0)
+        Pin.Parent = TabHighlight
+
+        table.insert(Library._theme_hooks, function()
+            TabHighlight.BackgroundColor3 = CurrentTheme.Accent
+        end)
+    end
+
+    -- Slides the box to the tab with this LayoutOrder (every tab is 38 px high with 4 px between them)
+    function self:move_tab_highlight(order, animate)
+        if not TabHighlight then
+            return
+        end
+        self._highlight_order = order
+        TabHighlight.Visible = true
+
+        local position = UDim2.fromOffset(0, order * 42 - Tabs.CanvasPosition.Y)
+        if animate then
+            TweenService:Create(TabHighlight, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                Position = position
+            }):Play()
+        else
+            TabHighlight.Position = position
+        end
+    end
+
+    if TabHighlight then
+        Tabs:GetPropertyChangedSignal('CanvasPosition'):Connect(function()
+            if self._highlight_order then
+                self:move_tab_highlight(self._highlight_order, false)
+            end
+        end)
+    end
     
     local Icon = Instance.new('ImageLabel')
     Icon.ImageColor3 = CurrentTheme.Accent
@@ -2667,6 +3162,15 @@ function Library:create_ui()
     Library._ui = MainGui  --  colorpicker 
 
     local function on_drag(input: InputObject, process: boolean)
+        local handle = Library._resize_handle
+        if handle and handle.Parent then
+            local corner, size = handle.AbsolutePosition, handle.AbsoluteSize
+            if input.Position.X >= corner.X and input.Position.X <= corner.X + size.X
+                and input.Position.Y >= corner.Y and input.Position.Y <= corner.Y + size.Y then
+                return
+            end
+        end
+
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then 
             self._dragging = true
             self._drag_start = input.Position
@@ -2713,6 +3217,7 @@ function Library:create_ui()
             Library._floating_gui = nil
         end
         Notify.ResetDynamic()
+        Library.DestroyArrayList()
     end)
 
     ---------------------------------------------------------------
@@ -3708,6 +4213,7 @@ function Library:create_ui()
         end
 
         searchOpen = true
+        Library.CloseNotificationHistory()
         SearchBox.Text = query or ''
         renderResults()
         SearchPanel.Visible = true
@@ -3795,6 +4301,790 @@ function Library:create_ui()
         openSearch(query)
     end
 
+    ---------------------------------------------------------------
+    -- Notification history (GG.NotificationHistory = true): a bell button left of the search button with a badge for the
+    -- notifications you have not looked at, and a list of the last ones (kept by Notify.Send).
+    ---------------------------------------------------------------
+    if GG.NotificationHistory then
+        local HISTORY_ROW_HEIGHT = 44
+        local HISTORY_SHOWN = 40
+        local historyOpen = false
+
+        local function typeColor(kind)
+            if kind == 'success' then
+                return Color3.fromRGB(95, 220, 140)
+            elseif kind == 'warning' then
+                return Color3.fromRGB(255, 190, 70)
+            elseif kind == 'error' then
+                return Color3.fromRGB(255, 95, 95)
+            end
+            return CurrentTheme.Accent
+        end
+
+        local function ago(timestamp)
+            local seconds = os.time() - timestamp
+            if seconds < 5 then
+                return 'now'
+            elseif seconds < 60 then
+                return seconds .. 's'
+            elseif seconds < 3600 then
+                return math.floor(seconds / 60) .. 'm'
+            end
+            return math.floor(seconds / 3600) .. 'h'
+        end
+
+        local HistoryButton = mk('TextButton', {
+            Name = 'HistoryButton',
+            Text = '',
+            AutoButtonColor = false,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, GG.Search ~= false and -46 or -12, 0, 4),
+            Size = UDim2.fromOffset(28, 28),
+            BackgroundColor3 = CurrentTheme.Card,
+            BorderSizePixel = 0,
+            ZIndex = 45,
+        }, Handler)
+        mk('UICorner', { CornerRadius = UDim.new(1, 0) }, HistoryButton)
+        local HistoryButtonStroke = mk('UIStroke', { Color = CurrentTheme.Stroke, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, HistoryButton)
+
+        local HistoryIcon = mk('ImageLabel', {
+            Name = 'HistoryIcon',
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(14, 14),
+            BackgroundTransparency = 1,
+            ScaleType = Enum.ScaleType.Fit,
+            ZIndex = 46,
+        }, HistoryButton)
+        if not applyIcon(HistoryIcon, 'bell') then
+            HistoryIcon.Visible = false
+            mk('TextLabel', {
+                Name = 'HistoryFallback',
+                Size = UDim2.fromScale(1, 1),
+                BackgroundTransparency = 1,
+                Text = '\240\159\148\148',
+                TextSize = 13,
+                ZIndex = 46,
+            }, HistoryButton)
+        end
+
+        local Badge = mk('Frame', {
+            Name = 'HistoryBadge',
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, 4, 0, -4),
+            Size = UDim2.fromOffset(16, 16),
+            BackgroundColor3 = CurrentTheme.Accent,
+            BorderSizePixel = 0,
+            Visible = false,
+            ZIndex = 47,
+        }, HistoryButton)
+        mk('UICorner', { CornerRadius = UDim.new(1, 0) }, Badge)
+        local BadgeText = mk('TextLabel', {
+            Name = 'BadgeText',
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextColor3 = contrastText(CurrentTheme.Accent),
+            Text = '',
+            ZIndex = 48,
+        }, Badge)
+
+        local HistoryPanel = mk('Frame', {
+            Name = 'HistoryPanel',
+            Visible = false,
+            Active = true, -- also stops the window drag while using the panel
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -12, 0, 38),
+            Size = UDim2.fromOffset(300, 336),
+            BackgroundColor3 = CurrentTheme.ModuleBackground,
+            BackgroundTransparency = 0.02,
+            BorderSizePixel = 0,
+            ZIndex = 40,
+        }, Handler)
+        mk('UICorner', { CornerRadius = UDim.new(0, 12) }, HistoryPanel)
+        local HistoryPanelStroke = mk('UIStroke', { Color = CurrentTheme.Stroke, Thickness = 1.2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, HistoryPanel)
+
+        local HistoryTitle = mk('TextLabel', {
+            Name = 'HistoryTitle',
+            Position = UDim2.fromOffset(14, 10),
+            Size = UDim2.fromOffset(180, 20),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 13,
+            TextColor3 = CurrentTheme.TextPrimary,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Text = 'Notifications',
+            ZIndex = 41,
+        }, HistoryPanel)
+
+        local ClearButton = mk('TextButton', {
+            Name = 'HistoryClear',
+            AutoButtonColor = false,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -12, 0, 10),
+            Size = UDim2.fromOffset(52, 20),
+            BackgroundColor3 = CurrentTheme.Card,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 10,
+            TextColor3 = CurrentTheme.TextSecondary,
+            Text = 'Clear',
+            ZIndex = 41,
+        }, HistoryPanel)
+        mk('UICorner', { CornerRadius = UDim.new(0, 6) }, ClearButton)
+
+        local HistoryList = mk('ScrollingFrame', {
+            Name = 'HistoryList',
+            Position = UDim2.fromOffset(10, 40),
+            Size = UDim2.new(1, -20, 1, -50),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 2,
+            ScrollBarImageColor3 = CurrentTheme.Accent,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ZIndex = 41,
+        }, HistoryPanel)
+        mk('UIListLayout', { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, HistoryList)
+
+        local function updateBadge()
+            local unread = Library.GetUnreadNotifications()
+            Badge.Visible = unread > 0 and not historyOpen
+            BadgeText.Text = unread > 99 and '99+' or tostring(unread)
+        end
+
+        -- Newest first
+        local function renderHistory()
+            for _, child in ipairs(HistoryList:GetChildren()) do
+                if child:IsA('GuiObject') then
+                    child:Destroy()
+                end
+            end
+
+            local entries = Library.GetNotificationHistory()
+            if #entries == 0 then
+                mk('TextLabel', {
+                    Name = 'Description', -- recolored with the secondary text color on theme changes
+                    Size = UDim2.new(1, 0, 0, 30),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham,
+                    TextSize = 11,
+                    TextColor3 = CurrentTheme.TextSecondary,
+                    Text = 'No notifications yet',
+                    ZIndex = 42,
+                }, HistoryList)
+                return
+            end
+
+            local shown = 0
+            for index = #entries, 1, -1 do
+                local entry = entries[index]
+                shown += 1
+                if shown > HISTORY_SHOWN then
+                    break
+                end
+
+                local Row = mk('Frame', {
+                    Name = 'HistoryRow',
+                    Size = UDim2.new(1, -6, 0, HISTORY_ROW_HEIGHT),
+                    BackgroundColor3 = CurrentTheme.Card,
+                    BackgroundTransparency = 0.4,
+                    BorderSizePixel = 0,
+                    LayoutOrder = shown,
+                    ZIndex = 42,
+                }, HistoryList)
+                mk('UICorner', { CornerRadius = UDim.new(0, 8) }, Row)
+
+                local Dot = mk('Frame', {
+                    Name = 'HistoryDot',
+                    Position = UDim2.fromOffset(10, 18),
+                    Size = UDim2.fromOffset(8, 8),
+                    BackgroundColor3 = typeColor(entry.type),
+                    BorderSizePixel = 0,
+                    ZIndex = 43,
+                }, Row)
+                mk('UICorner', { CornerRadius = UDim.new(1, 0) }, Dot)
+
+                mk('TextLabel', {
+                    Name = 'HistoryRowTitle',
+                    Position = UDim2.fromOffset(26, 6),
+                    Size = UDim2.new(1, -86, 0, 15),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.GothamMedium,
+                    TextSize = 11,
+                    TextColor3 = CurrentTheme.TextPrimary,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    Text = entry.title or 'Notification',
+                    ZIndex = 43,
+                }, Row)
+                mk('TextLabel', {
+                    Name = 'Description',
+                    Position = UDim2.fromOffset(26, 22),
+                    Size = UDim2.new(1, -36, 0, 14),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham,
+                    TextSize = 10,
+                    TextColor3 = CurrentTheme.TextSecondary,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    Text = entry.text or '',
+                    ZIndex = 43,
+                }, Row)
+                mk('TextLabel', {
+                    Name = 'Value',
+                    AnchorPoint = Vector2.new(1, 0),
+                    Position = UDim2.new(1, -8, 0, 7),
+                    Size = UDim2.fromOffset(46, 14),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham,
+                    TextSize = 9,
+                    TextColor3 = CurrentTheme.TextSecondary,
+                    TextXAlignment = Enum.TextXAlignment.Right,
+                    Text = ago(entry.time),
+                    ZIndex = 43,
+                }, Row)
+            end
+        end
+
+        local function closeHistory()
+            if not historyOpen then
+                return
+            end
+            historyOpen = false
+            HistoryPanel.Visible = false
+            Connections:disconnect('history_outside')
+            updateBadge()
+        end
+
+        local function openHistory()
+            if historyOpen then
+                return
+            end
+            Library.CloseSearch()
+            historyOpen = true
+            Library.MarkNotificationsRead()
+            renderHistory()
+            HistoryPanel.Visible = true
+            updateBadge()
+
+            -- Click or tap outside the panel closes it
+            Connections['history_outside'] = UserInputService.InputBegan:Connect(function(input)
+                if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+                    return
+                end
+                if not isInside(HistoryPanel, input.Position) and not isInside(HistoryButton, input.Position) then
+                    closeHistory()
+                end
+            end)
+        end
+
+        HistoryButton.MouseButton1Click:Connect(function()
+            if historyOpen then
+                closeHistory()
+            else
+                openHistory()
+            end
+        end)
+        ClearButton.MouseButton1Click:Connect(function()
+            Library.ClearNotificationHistory()
+        end)
+
+        Connections['history_keys'] = UserInputService.InputBegan:Connect(function(input)
+            if input.KeyCode == Enum.KeyCode.Escape and historyOpen then
+                closeHistory()
+            end
+        end)
+
+        local stopListening = Library.OnNotificationHistory(function()
+            updateBadge()
+            if historyOpen then
+                renderHistory()
+            end
+        end)
+        self:removed(stopListening)
+
+        table.insert(Library._theme_hooks, function()
+            HistoryButton.BackgroundColor3 = CurrentTheme.Card
+            HistoryButtonStroke.Color = CurrentTheme.Stroke
+            Badge.BackgroundColor3 = CurrentTheme.Accent
+            BadgeText.TextColor3 = contrastText(CurrentTheme.Accent)
+            HistoryPanel.BackgroundColor3 = CurrentTheme.ModuleBackground
+            HistoryPanelStroke.Color = CurrentTheme.Stroke
+            HistoryTitle.TextColor3 = CurrentTheme.TextPrimary
+            ClearButton.BackgroundColor3 = CurrentTheme.Card
+            ClearButton.TextColor3 = CurrentTheme.TextSecondary
+            HistoryList.ScrollBarImageColor3 = CurrentTheme.Accent
+            if historyOpen then
+                renderHistory()
+            end
+        end)
+
+        function Library.OpenNotificationHistory()
+            openHistory()
+        end
+
+        function Library.CloseNotificationHistory()
+            closeHistory()
+        end
+
+        updateBadge()
+    end
+
+    ---------------------------------------------------------------
+    -- Command palette (GG.CommandPalette = true): Ctrl + K (GG.CommandPaletteKey) opens a box where you type to jump
+    -- to any module or control (the same index as the search) or to run a command. Up / Down choose, Enter runs, Esc closes.
+    ---------------------------------------------------------------
+    if GG.CommandPalette then
+        local PALETTE_ROW_HEIGHT = 38
+        local PALETTE_VISIBLE_ROWS = 8
+        local paletteOpen = false
+        local paletteRows = {}   -- { kind = 'command' | 'entry', command | entry, title, subtitle, label }
+        local paletteButtons = {}
+        local selectedIndex = 1
+
+        local Overlay = mk('TextButton', {
+            Name = 'CommandPaletteOverlay',
+            Text = '',
+            AutoButtonColor = false,
+            Visible = false,
+            Position = UDim2.new(0, 0, 0, -100),
+            Size = UDim2.new(1, 0, 1, 100),
+            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 0.55,
+            BorderSizePixel = 0,
+            ZIndex = 120,
+        }, MainGui)
+
+        local PaletteCard = mk('Frame', {
+            Name = 'CommandPaletteCard',
+            Active = true,
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 70),
+            Size = UDim2.fromOffset(420, 58),
+            BackgroundColor3 = CurrentTheme.ModuleBackground,
+            BorderSizePixel = 0,
+            ZIndex = 121,
+        }, Overlay)
+        mk('UICorner', { CornerRadius = UDim.new(0, 14) }, PaletteCard)
+        local PaletteStroke = mk('UIStroke', { Color = CurrentTheme.Stroke, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, PaletteCard)
+        mk('UIScale', { Scale = math.clamp((workspace.CurrentCamera.ViewportSize.X - 24) / 440, 0.6, 1) }, PaletteCard)
+
+        local PaletteInput = mk('TextBox', {
+            Name = 'CommandPaletteInput',
+            Position = UDim2.fromOffset(12, 12),
+            Size = UDim2.new(1, -24, 0, 34),
+            BackgroundColor3 = CurrentTheme.Card,
+            BorderSizePixel = 0,
+            ClearTextOnFocus = false,
+            Font = Enum.Font.Gotham,
+            TextSize = 13,
+            TextColor3 = CurrentTheme.TextPrimary,
+            PlaceholderText = 'Type to find a feature or a command...',
+            PlaceholderColor3 = CurrentTheme.TextSecondary,
+            Text = '',
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 122,
+        }, PaletteCard)
+        mk('UICorner', { CornerRadius = UDim.new(0, 8) }, PaletteInput)
+        mk('UIPadding', { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, PaletteInput)
+
+        local PaletteResults = mk('ScrollingFrame', {
+            Name = 'CommandPaletteResults',
+            Position = UDim2.fromOffset(10, 54),
+            Size = UDim2.new(1, -20, 0, 0),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 2,
+            ScrollBarImageColor3 = CurrentTheme.Accent,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ZIndex = 122,
+        }, PaletteCard)
+        mk('UIListLayout', { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, PaletteResults)
+
+        -- Commands: the built-in ones are made each time the palette opens, so they follow the tabs, themes and profiles that exist now
+        local function builtInCommands()
+            local list = {}
+            local function add(name, description, callback)
+                table.insert(list, { Name = name, Description = description, Keywords = '', Callback = callback })
+            end
+
+            for _, tabManager in ipairs(self._tabs or {}) do
+                if not tabManager._destroyed then
+                    local title = findTitle(tabManager.Frame) or 'Tab'
+                    add('Go to tab: ' .. title, 'Open this tab', function()
+                        tabManager:Select()
+                    end)
+                end
+            end
+
+            for _, themeName in ipairs(Library.GetThemes()) do
+                add('Theme: ' .. themeName, 'Change the colors of the UI', function()
+                    GG.AccentColor, GG.TextColor, GG.TextSecondaryColor = nil, nil, nil
+                    Library.SetTheme(themeName)
+                end)
+            end
+
+            for _, mode in ipairs({ 'new', 'old', 'dynamic' }) do
+                add('Notifications: ' .. mode, 'Change the notification style', function()
+                    Library.SetNotifyMode(mode)
+                end)
+            end
+
+            add('Toggle the window size', 'Collapse or open the window', function()
+                self._ui_open = not self._ui_open
+                self:change_visiblity(self._ui_open)
+            end)
+            add('Open search', 'Search modules and controls', function()
+                Library.OpenSearch()
+            end)
+            if GG.NotificationHistory then
+                add('Open notification history', 'See the last notifications', function()
+                    Library.OpenNotificationHistory()
+                end)
+            end
+            if GG.ArrayList then
+                add('Array list: show or hide', 'The list of enabled modules', function()
+                    Library.SetArrayList(not Library.GetArrayList())
+                end)
+            end
+            if GG.ResizableWindow then
+                add('Reset the window size', 'Back to the normal size', function()
+                    Library.SetWindowScale(1)
+                end)
+            end
+
+            if Library.GetActiveProfile() then
+                add('Profile: save "' .. Library.GetActiveProfile() .. '"', 'Save the active profile', function()
+                    Library.SaveProfile()
+                end)
+            end
+            for _, profileName in ipairs(Library.GetProfiles()) do
+                add('Profile: load ' .. profileName, 'Put this profile into the window', function()
+                    Library.LoadProfile(profileName)
+                end)
+            end
+
+            for _, command in ipairs(Library._get_extra_commands()) do
+                table.insert(list, command)
+            end
+            return list
+        end
+
+        local function paintSelection()
+            for index, button in ipairs(paletteButtons) do
+                local selected = index == selectedIndex
+                button.BackgroundColor3 = selected and CurrentTheme.Accent or CurrentTheme.Card
+                button.BackgroundTransparency = selected and 0.8 or 0.5
+            end
+
+            -- keep the chosen row in view
+            local top = (selectedIndex - 1) * (PALETTE_ROW_HEIGHT + 2)
+            local view = PaletteResults.AbsoluteWindowSize.Y / math.max(UIScale.Scale, 0.01)
+            if top < PaletteResults.CanvasPosition.Y then
+                PaletteResults.CanvasPosition = Vector2.new(0, top)
+            elseif top + PALETTE_ROW_HEIGHT > PaletteResults.CanvasPosition.Y + view then
+                PaletteResults.CanvasPosition = Vector2.new(0, top + PALETTE_ROW_HEIGHT - view)
+            end
+        end
+
+        local closePalette
+
+        local function runRow(row)
+            if not row then
+                return
+            end
+            closePalette()
+            if row.kind == 'command' then
+                local ok, err = pcall(row.command.Callback)
+                if not ok then
+                    warn('[Sora x Hikaru] command "' .. row.command.Name .. '" failed: ' .. tostring(err))
+                end
+            else
+                task.defer(goToEntry, row.entry)
+            end
+        end
+
+        local function renderPalette()
+            for _, child in ipairs(PaletteResults:GetChildren()) do
+                if child:IsA('GuiObject') then
+                    child:Destroy()
+                end
+            end
+            table.clear(paletteButtons)
+            table.clear(paletteRows)
+
+            local query = PaletteInput.Text
+            for _, command in ipairs(Library._rank_commands(builtInCommands(), query)) do
+                if #paletteRows >= 8 and query == '' then
+                    break
+                end
+                table.insert(paletteRows, { kind = 'command', command = command, title = command.Name, subtitle = command.Description, label = 'Command' })
+            end
+            for _, entry in ipairs(searchEntries(query)) do
+                table.insert(paletteRows, { kind = 'entry', entry = entry, title = entry.Title, subtitle = entry.Context, label = entry.Kind })
+            end
+
+            for index, row in ipairs(paletteRows) do
+                local Button = mk('TextButton', {
+                    Name = 'PaletteRow',
+                    Text = '',
+                    AutoButtonColor = false,
+                    Size = UDim2.new(1, -6, 0, PALETTE_ROW_HEIGHT),
+                    BackgroundColor3 = CurrentTheme.Card,
+                    BackgroundTransparency = 0.5,
+                    BorderSizePixel = 0,
+                    LayoutOrder = index,
+                    ZIndex = 123,
+                }, PaletteResults)
+                mk('UICorner', { CornerRadius = UDim.new(0, 8) }, Button)
+                mk('TextLabel', {
+                    Name = 'PaletteRowTitle',
+                    Position = UDim2.fromOffset(12, 4),
+                    Size = UDim2.new(1, -100, 0, 16),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.GothamMedium,
+                    TextSize = 12,
+                    TextColor3 = CurrentTheme.TextPrimary,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    Text = row.title,
+                    ZIndex = 124,
+                }, Button)
+                mk('TextLabel', {
+                    Name = 'Description',
+                    Position = UDim2.fromOffset(12, 21),
+                    Size = UDim2.new(1, -24, 0, 13),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham,
+                    TextSize = 10,
+                    TextColor3 = CurrentTheme.TextSecondary,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    Text = row.subtitle or '',
+                    ZIndex = 124,
+                }, Button)
+                mk('TextLabel', {
+                    Name = 'Value',
+                    AnchorPoint = Vector2.new(1, 0),
+                    Position = UDim2.new(1, -10, 0, 6),
+                    Size = UDim2.fromOffset(74, 14),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.GothamMedium,
+                    TextSize = 9,
+                    TextColor3 = CurrentTheme.TextSecondary,
+                    TextXAlignment = Enum.TextXAlignment.Right,
+                    Text = row.label,
+                    ZIndex = 124,
+                }, Button)
+
+                Button.MouseEnter:Connect(function()
+                    selectedIndex = index
+                    paintSelection()
+                end)
+                Button.MouseButton1Click:Connect(function()
+                    runRow(row)
+                end)
+                paletteButtons[index] = Button
+            end
+
+            local visibleRows = math.min(#paletteRows, PALETTE_VISIBLE_ROWS)
+            PaletteResults.Size = UDim2.new(1, -20, 0, visibleRows * (PALETTE_ROW_HEIGHT + 2))
+            PaletteCard.Size = UDim2.fromOffset(420, 58 + visibleRows * (PALETTE_ROW_HEIGHT + 2) + (visibleRows > 0 and 8 or 0))
+            PaletteResults.CanvasPosition = Vector2.new(0, 0)
+            selectedIndex = 1
+            paintSelection()
+        end
+
+        closePalette = function()
+            if not paletteOpen then
+                return
+            end
+            paletteOpen = false
+            Overlay.Visible = false
+            PaletteInput:ReleaseFocus()
+        end
+
+        local function openPalette()
+            if paletteOpen then
+                return
+            end
+            Library.CloseSearch()
+            Library.CloseNotificationHistory()
+            paletteOpen = true
+            PaletteInput.Text = ''
+            Overlay.Visible = true
+            renderPalette()
+            PaletteInput:CaptureFocus()
+            -- the key that opened the palette may have typed a letter
+            task.defer(function()
+                if paletteOpen then
+                    PaletteInput.Text = ''
+                end
+            end)
+        end
+
+        PaletteInput:GetPropertyChangedSignal('Text'):Connect(function()
+            if paletteOpen then
+                renderPalette()
+            end
+        end)
+        PaletteInput.FocusLost:Connect(function(enterPressed)
+            if paletteOpen and enterPressed then
+                runRow(paletteRows[selectedIndex])
+            end
+        end)
+        Overlay.MouseButton1Click:Connect(closePalette)
+
+        Connections['palette_keys'] = UserInputService.InputBegan:Connect(function(input, processed)
+            if paletteOpen then
+                -- the box has the focus, so these keys arrive as "processed"
+                if input.KeyCode == Enum.KeyCode.Escape then
+                    closePalette()
+                elseif input.KeyCode == Enum.KeyCode.Down and #paletteRows > 0 then
+                    selectedIndex = selectedIndex % #paletteRows + 1
+                    paintSelection()
+                elseif input.KeyCode == Enum.KeyCode.Up and #paletteRows > 0 then
+                    selectedIndex = (selectedIndex - 2) % #paletteRows + 1
+                    paintSelection()
+                end
+                return
+            end
+
+            if processed or not MainGui.Enabled then
+                return
+            end
+            local controlDown = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+            if controlDown and input.KeyCode == (GG.CommandPaletteKey or Enum.KeyCode.K) then
+                openPalette()
+            end
+        end)
+
+        table.insert(Library._theme_hooks, function()
+            PaletteCard.BackgroundColor3 = CurrentTheme.ModuleBackground
+            PaletteStroke.Color = CurrentTheme.Stroke
+            PaletteInput.BackgroundColor3 = CurrentTheme.Card
+            PaletteInput.TextColor3 = CurrentTheme.TextPrimary
+            PaletteInput.PlaceholderColor3 = CurrentTheme.TextSecondary
+            PaletteResults.ScrollBarImageColor3 = CurrentTheme.Accent
+            if paletteOpen then
+                renderPalette()
+            end
+        end)
+
+        function Library.OpenCommandPalette()
+            openPalette()
+        end
+
+        function Library.CloseCommandPalette()
+            closePalette()
+        end
+    end
+
+    ---------------------------------------------------------------
+    -- Window size. The scale of the window is the scale for the screen (phones) times the scale you choose.
+    -- GG.ResizableWindow = true adds a handle in the bottom right corner: drag it to make the window bigger or smaller.
+    -- The layout is scaled, not rearranged. The size is saved, and kept between GG.WindowMinScale and GG.WindowMaxScale
+    -- and never bigger than the screen.
+    ---------------------------------------------------------------
+    local function applyWindowScale()
+        UIScale.Scale = self._ui_scale * (Library._user_scale or 1)
+    end
+    self._apply_window_scale = applyWindowScale
+
+    if GG.ResizableWindow then
+        local function clampUserScale(value)
+            local camera = workspace.CurrentCamera
+            local screen = camera and camera.ViewportSize or Vector2.new(1280, 720)
+            local fits = math.min((screen.X - 16) / 698, (screen.Y - 16) / 479) / math.max(self._ui_scale, 0.01)
+            local maximum = math.min(tonumber(GG.WindowMaxScale) or 1.6, fits)
+            local minimum = math.min(tonumber(GG.WindowMinScale) or 0.6, maximum)
+            return math.clamp(value, minimum, maximum)
+        end
+
+        local savedScale = Library._config._library.window_scale
+        Library._user_scale = clampUserScale(type(savedScale) == 'number' and savedScale or 1)
+        applyWindowScale()
+
+        local ResizeHandle = mk('TextButton', {
+            Name = 'ResizeHandle',
+            Text = '',
+            AutoButtonColor = false,
+            AnchorPoint = Vector2.new(1, 1),
+            Position = UDim2.fromScale(1, 1),
+            Size = UDim2.fromOffset(16, 16),
+            BackgroundTransparency = 1,
+            ZIndex = 60,
+        }, Handler)
+        local ResizeGrip = mk('TextLabel', {
+            Name = 'ResizeGrip',
+            AnchorPoint = Vector2.new(1, 1),
+            Position = UDim2.fromScale(1, 1),
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 12,
+            TextColor3 = CurrentTheme.TextSecondary,
+            TextTransparency = 0.4,
+            Text = '\226\151\162',
+            ZIndex = 61,
+        }, ResizeHandle)
+        Library._resize_handle = ResizeHandle
+
+        -- The new size follows the pointer: the scale grows with the distance between the pointer and the window center
+        local resizing = false
+        local startDistance, startScale, center = 1, 1, Vector2.new()
+
+        local function distanceFromCenter(position)
+            return (Vector2.new(position.X, position.Y) - center).Magnitude
+        end
+
+        ResizeHandle.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                resizing = true
+                Library._resizing = true
+                center = Container.AbsolutePosition + Container.AbsoluteSize / 2
+                startDistance = math.max(distanceFromCenter(input.Position), 1)
+                startScale = Library._user_scale
+            end
+        end)
+
+        Connections['resize_move'] = UserInputService.InputChanged:Connect(function(input)
+            if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                Library._user_scale = clampUserScale(startScale * distanceFromCenter(input.Position) / startDistance)
+                applyWindowScale()
+            end
+        end)
+
+        Connections['resize_end'] = UserInputService.InputEnded:Connect(function(input)
+            if resizing and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                resizing = false
+                Library._resizing = false
+                Library._config._library.window_scale = Library._user_scale
+                Config:save(game.GameId, Library._config)
+            end
+        end)
+
+        table.insert(Library._theme_hooks, function()
+            ResizeGrip.TextColor3 = CurrentTheme.TextSecondary
+        end)
+
+        -- 1 is the normal size. Returns the scale that was applied.
+        function Library.SetWindowScale(value)
+            Library._user_scale = clampUserScale(tonumber(value) or 1)
+            applyWindowScale()
+            Library._config._library.window_scale = Library._user_scale
+            Config:save(game.GameId, Library._config)
+            return Library._user_scale
+        end
+
+        function Library.GetWindowScale()
+            return Library._user_scale
+        end
+    end
+
     function self:Update1Run(a)
         if a == "nil" then
             Container.BackgroundTransparency = 0.05
@@ -3855,11 +5145,11 @@ function Library:create_ui()
 
         if self._device == 'Mobile' or self._device == 'Unknown' then
             self:get_screen_scale()
-            UIScale.Scale = self._ui_scale
+            self._apply_window_scale()
     
             Connections['ui_scale'] = workspace.CurrentCamera:GetPropertyChangedSignal('ViewportSize'):Connect(function()
                 self:get_screen_scale()
-                UIScale.Scale = self._ui_scale
+                self._apply_window_scale()
             end)
         end
     
@@ -3883,22 +5173,30 @@ function Library:create_ui()
     end
 
     function self:update_tabs(tab: TextButton)
+        local highlight = GG.TabHighlight == true  -- the box slides, so the buttons themselves stay transparent
+
         for index, object in Tabs:GetChildren() do
             if object.Name ~= 'Tab' then
                 continue
             end
 
             if object == tab then
-                if object.BackgroundTransparency ~= 0.5 then
-                    local offset = object.LayoutOrder * (0.113 / 1.3)
+                if not object:GetAttribute('TabSelected') then
+                    object:SetAttribute('TabSelected', true)
 
-                    TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                        Position = UDim2.fromScale(0.026, 0.135 + offset)
-                    }):Play()    
+                    if highlight then
+                        self:move_tab_highlight(object.LayoutOrder, true)
+                    else
+                        local offset = object.LayoutOrder * (0.113 / 1.3)
 
-                    TweenService:Create(object, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                        BackgroundTransparency = 0.5
-                    }):Play()
+                        TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                            Position = UDim2.fromScale(0.026, 0.135 + offset)
+                        }):Play()
+
+                        TweenService:Create(object, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                            BackgroundTransparency = 0.5
+                        }):Play()
+                    end
 
                     TweenService:Create(object.TextLabel, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
                         TextTransparency = 0.2,
@@ -3918,7 +5216,9 @@ function Library:create_ui()
                 continue
             end
 
-            if object.BackgroundTransparency ~= 1 then
+            if object:GetAttribute('TabSelected') then
+                object:SetAttribute('TabSelected', false)
+
                 TweenService:Create(object, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
                     BackgroundTransparency = 1
                 }):Play()
@@ -3975,9 +5275,13 @@ function Library:create_ui()
         end
 
         if selected then
-            TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                Position = UDim2.fromScale(0.026, 0.135 + selected.Frame.LayoutOrder * (0.113 / 1.3))
-            }):Play()
+            if GG.TabHighlight then
+                self:move_tab_highlight(selected.Frame.LayoutOrder, true)
+            else
+                TweenService:Create(Pin, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                    Position = UDim2.fromScale(0.026, 0.135 + selected.Frame.LayoutOrder * (0.113 / 1.3))
+                }):Play()
+            end
         end
     end
 
@@ -5358,6 +6662,18 @@ function Library:create_ui()
                 end
             end
 
+            -- GG.ModuleGlow: the border of an enabled module takes the accent color
+            local function paintModuleGlow(active, animate)
+                if not GG.ModuleGlow then
+                    return
+                end
+                Module:SetAttribute('Active', active)
+                TweenService:Create(UIStroke, TweenInfo.new(animate and 0.4 or 0, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+                    Color = active and CurrentTheme.Accent or CurrentTheme.Stroke,
+                    Transparency = active and 0.15 or 0.5,
+                }):Play()
+            end
+
             function ModuleManager:change_state(state: boolean)
                 self._state = state
 
@@ -5406,6 +6722,9 @@ function Library:create_ui()
 
                 Library._config._flags[settings.flag] = self._state
                 Config:save(game.GameId, Library._config)
+
+                paintModuleGlow(self._state, true)
+                Library._arraylist_set(settings.flag, settings.title or settings.flag, self._state)
 
                 if self._status_hook then
                     self._status_hook()
@@ -5682,6 +7001,7 @@ function Library:create_ui()
 
             -- Everything this module added outside its own frame
             function ModuleManager._cleanup_extras()
+                Library._arraylist_set(settings.flag, nil, false)
                 for _, entry in ipairs(ModuleManager._entries) do
                     local position = table.find(Library._controls, entry)
                     if position then
@@ -5716,6 +7036,8 @@ function Library:create_ui()
                 Toggle.BackgroundColor3 = CurrentTheme.Accent
                 Circle.BackgroundColor3 = CurrentTheme.Accent
                 Circle.Position = UDim2.fromScale(0.53, 0.5)
+                paintModuleGlow(true, false)
+                Library._arraylist_set(settings.flag, settings.title or settings.flag, true)
             end
 
             if hasSetting then
@@ -6472,6 +7794,8 @@ function Library:create_ui()
                 Value.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
                 Value.Parent = Slider
 
+                local bubble = createValueBubble(Drag)
+
                 function SliderManager:set_percentage(percentage: number)
                     local rounded_number = 0
 
@@ -6489,6 +7813,9 @@ function Library:create_ui()
     
                     Library._config._flags[settings.flag] = number_threshold
                     Value.Text = number_threshold
+                    if bubble then
+                        bubble.Move(slider_size, number_threshold)
+                    end
     
                     TweenService:Create(Fill, TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
                         Size = UDim2.fromOffset(slider_size, Drag.Size.Y.Offset)
@@ -6506,6 +7833,9 @@ function Library:create_ui()
 
                 function SliderManager:input()
                     SliderManager:update()
+                    if bubble then
+                        bubble.Show(true)
+                    end
     
                     Connections['slider_drag_'..settings.flag] = mouse.Move:Connect(function()
                         SliderManager:update()
@@ -6518,6 +7848,9 @@ function Library:create_ui()
     
                         Connections:disconnect('slider_drag_'..settings.flag)
                         Connections:disconnect('slider_input_'..settings.flag)
+                        if bubble then
+                            bubble.Show(false)
+                        end
 
                         if not settings.ignoresaved then
                             Config:save(game.GameId, Library._config);
@@ -6680,6 +8013,8 @@ function Library:create_ui()
                 ValueDisplay.TextSize = 10
                 ValueDisplay.Parent = Slider
 
+                local bubble = createValueBubble(Drag)
+
                 local min_val = settings.minimum_value or 0
                 local max_val = settings.maximum_value or 100
 
@@ -6732,6 +8067,9 @@ function Library:create_ui()
                     else
                         active_thumb = "max"
                     end
+                    if bubble then
+                        bubble.Show(true)
+                    end
                 end)
 
                 trackedConnect(UserInputService.InputChanged, function(input)
@@ -6748,12 +8086,20 @@ function Library:create_ui()
                         RangeSliderManager.max_value = math.clamp(new_value, RangeSliderManager.min_value, max_val)
                     end
                     RangeSliderManager:update_positions(false)
+
+                    if bubble then
+                        local thumbValue = active_thumb == "min" and RangeSliderManager.min_value or RangeSliderManager.max_value
+                        bubble.Move(percentage * Drag.Size.X.Offset, settings.round_number and math.floor(thumbValue) or string.format("%.1f", thumbValue))
+                    end
                 end)
 
                 trackedConnect(UserInputService.InputEnded, function(input)
                     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
                         if active_thumb then
                             RangeSliderManager:update_positions(true)
+                            if bubble then
+                                bubble.Show(false)
+                            end
                         end
                         active_thumb = nil
                     end
@@ -7666,6 +9012,17 @@ function Library:create_ui()
                 end
 
                 local hue, saturation, value = current:ToHSV()
+
+                -- Alpha bar: alpha = true on this picker, or GG.ColorPickerAlpha = true for all of them (alpha = false opts out).
+                -- The callback then receives the alpha as its second argument.
+                local useAlpha = settings.alpha == true or (settings.alpha == nil and GG.ColorPickerAlpha == true)
+                local alpha = 1
+                if useAlpha and Library:flag_type(settings.flag, "table") then
+                    local savedAlpha = Library._config._flags[settings.flag].A
+                    if type(savedAlpha) == "number" then
+                        alpha = math.clamp(savedAlpha, 0, 1)
+                    end
+                end
                 local ColorManager = {}
 
                 local Row = mk("Frame", {
@@ -7714,6 +9071,7 @@ function Library:create_ui()
                     Position = UDim2.new(1, 0, 0.5, 0),
                     Size = UDim2.fromOffset(56, 18),
                     BackgroundColor3 = current,
+                    BackgroundTransparency = useAlpha and (1 - alpha) or 0,
                     BorderSizePixel = 0,
                 }, Header)
                 mk("UICorner", { CornerRadius = UDim.new(0, 5) }, Swatch)
@@ -7797,10 +9155,43 @@ function Library:create_ui()
                 mk("UICorner", { CornerRadius = UDim.new(0, 3) }, HueKnob)
                 mk("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1 }, HueKnob)
 
+                -- Alpha bar: see through on the left, opaque on the right
+                local AlphaBar, AlphaFill, AlphaKnob
+                if useAlpha then
+                    AlphaBar = mk("Frame", {
+                        Name = "ColorAlpha",
+                        Size = UDim2.new(1, 0, 0, 14),
+                        BackgroundColor3 = Color3.fromRGB(38, 38, 44),
+                        BorderSizePixel = 0,
+                        LayoutOrder = 3,
+                    }, Body)
+                    mk("UICorner", { CornerRadius = UDim.new(0, 7) }, AlphaBar)
+
+                    AlphaFill = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = current, BorderSizePixel = 0 }, AlphaBar)
+                    mk("UICorner", { CornerRadius = UDim.new(0, 7) }, AlphaFill)
+                    mk("UIGradient", {
+                        Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) }),
+                    }, AlphaFill)
+
+                    AlphaKnob = mk("Frame", {
+                        AnchorPoint = Vector2.new(0.5, 0.5),
+                        Size = UDim2.fromOffset(6, 20),
+                        BackgroundColor3 = Color3.new(1, 1, 1),
+                        BorderSizePixel = 0,
+                        ZIndex = 3,
+                    }, AlphaBar)
+                    mk("UICorner", { CornerRadius = UDim.new(0, 3) }, AlphaKnob)
+                    mk("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1 }, AlphaKnob)
+                end
+
                 local function render()
                     Area.BackgroundColor3 = Color3.fromHSV(hue, 1, 1)
                     AreaKnob.Position = UDim2.fromScale(saturation, 1 - value)
                     HueKnob.Position = UDim2.fromScale(hue, 0.5)
+                    if useAlpha then
+                        AlphaKnob.Position = UDim2.fromScale(alpha, 0.5)
+                        AlphaFill.BackgroundColor3 = Color3.fromHSV(hue, saturation, value)
+                    end
                 end
                 render()
 
@@ -7808,12 +9199,13 @@ function Library:create_ui()
                 local function apply(color, saveNow)
                     current = color
                     Swatch.BackgroundColor3 = color
-                    Library._config._flags[settings.flag] = { R = color.R, G = color.G, B = color.B }
+                    Swatch.BackgroundTransparency = useAlpha and (1 - alpha) or 0
+                    Library._config._flags[settings.flag] = { R = color.R, G = color.G, B = color.B, A = useAlpha and alpha or nil }
                     if saveNow then
                         Config:save(game.GameId, Library._config)
                     end
                     if settings.callback then
-                        settings.callback(color)
+                        settings.callback(color, alpha)
                     end
                 end
 
@@ -7828,6 +9220,8 @@ function Library:create_ui()
                         value = 1 - math.clamp((position.Y - Area.AbsolutePosition.Y) / math.max(Area.AbsoluteSize.Y, 1), 0, 1)
                     elseif dragMode == "hue" then
                         hue = math.clamp((position.X - HueBar.AbsolutePosition.X) / math.max(HueBar.AbsoluteSize.X, 1), 0, 1)
+                    elseif dragMode == "alpha" then
+                        alpha = math.clamp((position.X - AlphaBar.AbsolutePosition.X) / math.max(AlphaBar.AbsoluteSize.X, 1), 0, 1)
                     else
                         return
                     end
@@ -7847,6 +9241,14 @@ function Library:create_ui()
                         update(input.Position)
                     end
                 end)
+                if AlphaBar then
+                    AlphaBar.InputBegan:Connect(function(input)
+                        if isPress(input) then
+                            dragMode = "alpha"
+                            update(input.Position)
+                        end
+                    end)
+                end
                 trackedConnect(UserInputService.InputChanged, function(input)
                     if dragMode and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
                         update(input.Position)
@@ -7861,7 +9263,7 @@ function Library:create_ui()
 
                 -- The row has fixed heights (header 22, picker 140 more: gap 8 + area 110 + gap 8 + hue bar 14), and the
                 -- module is told about them, so the frame always has room for the whole picker
-                local pickerExtra = 140
+                local pickerExtra = useAlpha and 162 or 140  -- the alpha bar adds a gap (8) and a bar (14)
                 local isOpen = false
                 local function setOpen(open)
                     if open == isOpen then
@@ -7897,8 +9299,11 @@ function Library:create_ui()
                     SwatchStroke.Color = CurrentTheme.Stroke
                 end)
 
-                function ColorManager:Set(color)
+                function ColorManager:Set(color, newAlpha)
                     hue, saturation, value = color:ToHSV()
+                    if useAlpha and type(newAlpha) == "number" then
+                        alpha = math.clamp(newAlpha, 0, 1)
+                    end
                     render()
                     apply(color, true)
                 end
@@ -7907,21 +9312,32 @@ function Library:create_ui()
                     return current
                 end
 
+                -- 1 is opaque. Always 1 when the picker has no alpha bar.
+                function ColorManager:GetAlpha()
+                    return alpha
+                end
+
                 -- Show a color without saving it or calling the callback (the theme editor uses it to follow the theme)
-                function ColorManager:SetSilent(color)
+                function ColorManager:SetSilent(color, newAlpha)
                     current = color
                     hue, saturation, value = color:ToHSV()
+                    if useAlpha and type(newAlpha) == "number" then
+                        alpha = math.clamp(newAlpha, 0, 1)
+                    end
                     render()
                     Swatch.BackgroundColor3 = color
+                    Swatch.BackgroundTransparency = useAlpha and (1 - alpha) or 0
                 end
 
                 registerControl(settings.flag, function()
                     local saved = Library._config._flags[settings.flag]
                     local color = settings.default or Color3.fromRGB(99, 102, 241)
+                    local savedAlpha = 1
                     if type(saved) == 'table' and saved.R then
                         color = Color3.new(saved.R, saved.G, saved.B)
+                        savedAlpha = type(saved.A) == 'number' and saved.A or 1
                     end
-                    ColorManager:Set(color)
+                    ColorManager:Set(color, savedAlpha)
                 end, false)
 
                 return ColorManager
