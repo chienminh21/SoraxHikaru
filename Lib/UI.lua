@@ -2024,6 +2024,19 @@ local PREVIEW_FILL = Color3.fromRGB(255, 0, 0)
 local PREVIEW_WHITE = Color3.fromRGB(255, 255, 255)
 local PREVIEW_FOV = 35
 
+-- true when the object and every object above it are visible (a hidden tab or a closed window makes it false)
+local function isGuiShown(object)
+    while object do
+        if object:IsA("ScreenGui") then
+            return object.Enabled
+        elseif object:IsA("GuiObject") and not object.Visible then
+            return false
+        end
+        object = object.Parent
+    end
+    return false
+end
+
 -- "R6", "r6" or 6 -> "R6"; "R15", "r15" or 15 -> "R15"; anything else -> nil ("Auto" is handled by the caller)
 local function normalizeRig(value)
     local text = string.upper(tostring(value))
@@ -2172,7 +2185,7 @@ local function createAvatarPreview(container, settings, hooks)
         BackgroundTransparency = 1,
         Ambient = Color3.fromRGB(170, 170, 170),
         LightColor = Color3.fromRGB(255, 255, 255),
-        LightDirection = Vector3.new(-0.6, -1, -0.8),
+        LightDirection = Vector3.new(-0.5, -1, 0.9),
         ZIndex = 2,
     }, container)
     local camera = mk("Camera", { FieldOfView = PREVIEW_FOV }, viewport)
@@ -2224,7 +2237,7 @@ local function createAvatarPreview(container, settings, hooks)
         ZIndex = 9,
     }, container)
     local rigChips = {}
-    for index, rig in ipairs({ "R6", "R15" }) do
+    for index, rig in ipairs(settings.rigButtons == false and {} or { "R6", "R15" }) do
         rigChips[rig] = mk("TextButton", {
             Name = "PreviewRig" .. rig,
             AutoButtonColor = false,
@@ -2321,9 +2334,15 @@ local function createAvatarPreview(container, settings, hooks)
         end
     end
 
+    -- The whole avatar fits, tall or wide box: the distance is the larger of what its height and its width need.
+    -- The camera is in front of the character (it looks towards -Z), so you see the face.
     local function placeCamera()
-        local distance = (size.Y / 2) / math.tan(math.rad(PREVIEW_FOV) / 2) * 1.3
-        camera.CFrame = CFrame.lookAt(center + Vector3.new(0, 0, distance), center)
+        local aspect = math.max(viewport.AbsoluteSize.X, 1) / math.max(viewport.AbsoluteSize.Y, 1)
+        local tangent = math.tan(math.rad(PREVIEW_FOV) / 2)
+        local byHeight = (size.Y / 2) / tangent * 1.3
+        local byWidth = (math.max(size.X, size.Z) / 2) / (tangent * aspect) * 1.25
+        local distance = math.max(byHeight, byWidth)
+        camera.CFrame = CFrame.lookAt(center - Vector3.new(0, 0, distance), center)
     end
 
     -- The 2D parts (box, name, health bar) are placed from the projection of the avatar at yaw 0
@@ -2371,7 +2390,7 @@ local function createAvatarPreview(container, settings, hooks)
             local angle = (index - 1) * math.pi / 4
             local copy, parts = makeFlatCopy("PreviewOutline", 1)
             outlineCopies[index] = copy
-            outlineOffsets[index] = Vector3.new(math.cos(angle) * radius, math.sin(angle) * radius, -radius * 0.8)
+            outlineOffsets[index] = Vector3.new(math.cos(angle) * radius, math.sin(angle) * radius, radius * 0.8)
             for _, part in ipairs(parts) do
                 table.insert(outlineParts, part)
             end
@@ -2602,6 +2621,7 @@ local function createAvatarPreview(container, settings, hooks)
 
     viewport:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
         if avatar then
+            placeCamera()
             layoutOverlay()
         end
     end)
@@ -6914,6 +6934,93 @@ function Library:create_ui()
             })
 
             return manager
+        end
+
+        -- Tab:create_preview_panel({ title = "ESP Preview", section = "right", height = 400, rig = "Auto", flag = "esp_rig", rotate = false })
+        -- A panel for a whole column of the tab: a title and a big avatar in a framed box, looking at you. It is the same
+        -- preview as Module:create_preview (Bind, SetHighlight, SetBox, SetName, SetHealth, SetRig, GetRig, SetRotation,
+        -- Refresh), but it does not turn by itself unless you pass rotate = true, and it only works while its tab is open.
+        -- Put the settings in the other column and Bind the preview to their flags.
+        function TabManager:create_preview_panel(settings)
+            settings = settings or {}
+            local section = settings.section == 'left' and LeftSection or RightSection
+            local height = math.clamp(settings.height or 400, 160, 412)
+
+            local Panel = mk('Frame', {
+                Name = 'PreviewPanel',
+                Size = UDim2.fromOffset(241, height),
+                BackgroundColor3 = CurrentTheme.ModuleBackground,
+                BackgroundTransparency = 0.5,
+                BorderSizePixel = 0,
+                ClipsDescendants = true,
+            }, section)
+            mk('UICorner', { CornerRadius = UDim.new(0, 8) }, Panel)
+            local PanelStroke = mk('UIStroke', { Color = CurrentTheme.Stroke, Transparency = 0.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, Panel)
+
+            local Title = mk('TextLabel', {
+                Name = 'PreviewPanelTitle',
+                Position = UDim2.fromOffset(12, 8),
+                Size = UDim2.new(1, -24, 0, 16),
+                BackgroundTransparency = 1,
+                FontFace = Font.new('rbxasset://fonts/families/GothamSSm.json', Enum.FontWeight.Bold, Enum.FontStyle.Normal),
+                TextSize = 11,
+                TextColor3 = CurrentTheme.TextPrimary,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Text = settings.title or 'Preview',
+            }, Panel)
+
+            -- the framed box with the avatar
+            local Box = mk('Frame', {
+                Name = 'PreviewPanelBox',
+                Position = UDim2.fromOffset(8, 30),
+                Size = UDim2.new(1, -16, 1, -38),
+                BackgroundColor3 = CurrentTheme.Card,
+                BorderSizePixel = 0,
+                ClipsDescendants = true,
+            }, Panel)
+            mk('UICorner', { CornerRadius = UDim.new(0, 8) }, Box)
+            local BoxStroke = mk('UIStroke', { Color = CurrentTheme.Stroke, Transparency = 0.3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, Box)
+
+            -- The connections to global signals end with the panel (when the tab is destroyed)
+            local connections, themeCallbacks = {}, {}
+            local function repaint()
+                Panel.BackgroundColor3 = CurrentTheme.ModuleBackground
+                PanelStroke.Color = CurrentTheme.Stroke
+                Title.TextColor3 = CurrentTheme.TextPrimary
+                Box.BackgroundColor3 = CurrentTheme.Card
+                BoxStroke.Color = CurrentTheme.Stroke
+                for _, callback in ipairs(themeCallbacks) do
+                    callback()
+                end
+            end
+            table.insert(Library._theme_hooks, repaint)
+
+            Panel.Destroying:Connect(function()
+                for _, connection in ipairs(connections) do
+                    connection:Disconnect()
+                end
+                table.clear(connections)
+                local position = table.find(Library._theme_hooks, repaint)
+                if position then
+                    table.remove(Library._theme_hooks, position)
+                end
+            end)
+
+            settings.rotate = settings.rotate == true -- a panel looks at you unless you ask it to turn
+            return createAvatarPreview(Box, settings, {
+                isActive = function()
+                    return isGuiShown(Panel)
+                end,
+                connect = function(signal, handler)
+                    local connection = signal:Connect(handler)
+                    table.insert(connections, connection)
+                    return connection
+                end,
+                onTheme = function(callback)
+                    table.insert(themeCallbacks, callback)
+                end,
+            })
         end
 
         function TabManager:create_module(settings: any)
