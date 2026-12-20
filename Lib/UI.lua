@@ -2148,6 +2148,265 @@ local function projectCameraSpace(x, y, z, fov, aspect)
     return 0.5 + (x / depth) / (tangent * aspect) / 2, 0.5 - (y / depth) / tangent / 2
 end
 
+-- The rig and the skin -------------------------------------------------------------------------
+-- The preview does not wait for the engine to dress a character (inside a ViewportFrame nothing is simulated, so the
+-- accessories are never welded and end up far from the body). It builds a plain rig itself and puts your skin on it:
+--   rig:  R6 is built here part by part; R15 is a plain rig from the engine
+--   skin: the body colors, the clothes (shirt, pants, T-shirt), the face and the accessories of the character you play
+--         (or, when there is none, the colors and clothes of your account's avatar)
+-- Accessories are placed with their attachments, the way the game does it.
+local R6_PARTS = {
+    { Name = "HumanoidRootPart", Size = Vector3.new(2, 2, 1), Position = Vector3.new(0, 3, 0) },
+    { Name = "Torso", Size = Vector3.new(2, 2, 1), Position = Vector3.new(0, 3, 0) },
+    { Name = "Head", Size = Vector3.new(2, 1, 1), Position = Vector3.new(0, 4.5, 0) },
+    { Name = "Left Arm", Size = Vector3.new(1, 2, 1), Position = Vector3.new(-1.5, 3, 0) },
+    { Name = "Right Arm", Size = Vector3.new(1, 2, 1), Position = Vector3.new(1.5, 3, 0) },
+    { Name = "Left Leg", Size = Vector3.new(1, 2, 1), Position = Vector3.new(-0.5, 1, 0) },
+    { Name = "Right Leg", Size = Vector3.new(1, 2, 1), Position = Vector3.new(0.5, 1, 0) },
+}
+
+local R6_ATTACHMENTS = {
+    Head = {
+        HatAttachment = Vector3.new(0, 0.6, 0), HairAttachment = Vector3.new(0, 0.6, 0),
+        FaceFrontAttachment = Vector3.new(0, 0, -0.6), FaceCenterAttachment = Vector3.new(0, 0, 0),
+    },
+    Torso = {
+        NeckAttachment = Vector3.new(0, 1, 0), BodyFrontAttachment = Vector3.new(0, 0, -0.5), BodyBackAttachment = Vector3.new(0, 0, 0.5),
+        LeftCollarAttachment = Vector3.new(-1, 1, 0), RightCollarAttachment = Vector3.new(1, 1, 0),
+        WaistFrontAttachment = Vector3.new(0, -1, -0.5), WaistBackAttachment = Vector3.new(0, -1, 0.5), WaistCenterAttachment = Vector3.new(0, -1, 0),
+    },
+    ["Left Arm"] = { LeftShoulderAttachment = Vector3.new(0, 1, 0) },
+    ["Right Arm"] = { RightShoulderAttachment = Vector3.new(0, 1, 0) },
+    ["Left Leg"] = { LeftFootAttachment = Vector3.new(0, -1, 0) },
+    ["Right Leg"] = { RightFootAttachment = Vector3.new(0, -1, 0) },
+}
+
+-- Which body parts take which color of a BodyColors (R6 names first, then R15)
+local BODY_COLOR_PARTS = {
+    HeadColor3 = { "Head" },
+    TorsoColor3 = { "Torso", "UpperTorso", "LowerTorso" },
+    LeftArmColor3 = { "Left Arm", "LeftUpperArm", "LeftLowerArm", "LeftHand" },
+    RightArmColor3 = { "Right Arm", "RightUpperArm", "RightLowerArm", "RightHand" },
+    LeftLegColor3 = { "Left Leg", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot" },
+    RightLegColor3 = { "Right Leg", "RightUpperLeg", "RightLowerLeg", "RightFoot" },
+}
+
+local PLAIN_SKIN_COLOR = Color3.fromRGB(245, 205, 48)
+
+-- A rig with the shape of an R6 character, nothing on it. It has a Humanoid (the clothes need one to show).
+local function buildFakeR6()
+    local model = Instance.new("Model")
+    model.Name = "FakeR6"
+
+    for _, definition in ipairs(R6_PARTS) do
+        local part = Instance.new("Part")
+        part.Name = definition.Name
+        part.Size = definition.Size
+        part.CFrame = CFrame.new(definition.Position)
+        part.Color = PLAIN_SKIN_COLOR
+        part.Material = Enum.Material.Plastic
+        part.TopSurface = Enum.SurfaceType.Smooth
+        part.BottomSurface = Enum.SurfaceType.Smooth
+        part.Anchored = true
+        if definition.Name == "HumanoidRootPart" then
+            part.Transparency = 1
+        end
+
+        for attachmentName, position in pairs(R6_ATTACHMENTS[definition.Name] or {}) do
+            local attachment = Instance.new("Attachment")
+            attachment.Name = attachmentName
+            attachment.Position = position
+            attachment.Parent = part
+        end
+        part.Parent = model
+    end
+
+    -- the classic rounded head and the default face
+    local head = model.Head
+    local mesh = Instance.new("SpecialMesh")
+    mesh.MeshType = Enum.MeshType.Head
+    mesh.Scale = Vector3.new(1.25, 1.25, 1.25)
+    mesh.Parent = head
+    local face = Instance.new("Decal")
+    face.Name = "face"
+    face.Face = Enum.NormalId.Front
+    face.Texture = "rbxasset://textures/face.png"
+    face.Parent = head
+
+    local humanoid = Instance.new("Humanoid")
+    humanoid.RigType = Enum.HumanoidRigType.R6
+    humanoid.Parent = model
+    model.PrimaryPart = model.Torso
+    return model
+end
+
+-- A plain rig from the engine: an empty description gives the rig and its attachments, without accessories
+local function buildEngineRig(rig)
+    local ok, model = pcall(function()
+        return Players:CreateHumanoidModelFromDescription(Instance.new("HumanoidDescription"), rig == "R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15)
+    end)
+    if ok and typeof(model) == "Instance" then
+        return model
+    end
+    return nil
+end
+
+-- What to put on a rig: { colors = { HeadColor3 = Color3, ... }, clothing = { Shirt, Pants, ShirtGraphic }, face = Decal?, accessories = { Accessory } }
+local function emptySkin()
+    return { colors = {}, clothing = {}, accessories = {}, face = nil }
+end
+
+-- Takes the skin from a character that exists in the game. Layered clothing is left out (it needs the engine to deform it).
+local function skinFromCharacter(character)
+    local skin = emptySkin()
+    local bodyColors = character:FindFirstChildOfClass("BodyColors")
+    if bodyColors then
+        for property in pairs(BODY_COLOR_PARTS) do
+            skin.colors[property] = bodyColors[property]
+        end
+    end
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("Shirt") or child:IsA("Pants") or child:IsA("ShirtGraphic") then
+            table.insert(skin.clothing, child)
+        elseif child:IsA("Accessory") and not child:FindFirstChildWhichIsA("WrapLayer", true) then
+            table.insert(skin.accessories, child)
+        end
+    end
+    local head = character:FindFirstChild("Head")
+    skin.face = head and head:FindFirstChildOfClass("Decal") or nil
+    return skin
+end
+
+-- When there is no character yet: the colors and the clothes of the avatar of your account
+local function skinFromDescription(description)
+    local skin = emptySkin()
+    skin.colors = {
+        HeadColor3 = description.HeadColor, TorsoColor3 = description.TorsoColor,
+        LeftArmColor3 = description.LeftArmColor, RightArmColor3 = description.RightArmColor,
+        LeftLegColor3 = description.LeftLegColor, RightLegColor3 = description.RightLegColor,
+    }
+    local function clothing(className, property, id)
+        if type(id) == "number" and id > 0 then
+            local item = Instance.new(className)
+            item[property] = "rbxassetid://" .. id
+            table.insert(skin.clothing, item)
+        end
+    end
+    clothing("Shirt", "ShirtTemplate", description.Shirt)
+    clothing("Pants", "PantsTemplate", description.Pants)
+    clothing("ShirtGraphic", "Graphic", description.GraphicTShirt)
+    return skin
+end
+
+-- Puts an accessory where the game would weld it: its handle attachment on the body attachment with the same name.
+-- Returns false when no attachment matches (the accessory is then put on the head).
+local function placeAccessory(model, accessory)
+    local handle = accessory:FindFirstChild("Handle")
+    if not (handle and handle:IsA("BasePart")) then
+        return false
+    end
+    handle.Anchored = true
+
+    for _, handleAttachment in ipairs(handle:GetChildren()) do
+        if handleAttachment:IsA("Attachment") then
+            for _, part in ipairs(model:GetChildren()) do
+                local bodyAttachment = part:IsA("BasePart") and part:FindFirstChild(handleAttachment.Name)
+                if bodyAttachment and bodyAttachment:IsA("Attachment") then
+                    handle.CFrame = part.CFrame * bodyAttachment.CFrame * handleAttachment.CFrame:Inverse()
+                    return true
+                end
+            end
+        end
+    end
+
+    local head = model:FindFirstChild("Head")
+    if head then
+        handle.CFrame = head.CFrame * CFrame.new(0, head.Size.Y / 2, 0)
+    end
+    return false
+end
+
+-- For a model the engine dressed: its accessories were never welded, so they are placed here
+local function placeAccessories(model)
+    for _, child in ipairs(model:GetChildren()) do
+        if child:IsA("Accessory") then
+            placeAccessory(model, child)
+        end
+    end
+end
+
+local function dressRig(model, skin)
+    for property, partNames in pairs(BODY_COLOR_PARTS) do
+        local color = skin.colors[property]
+        if color then
+            for _, name in ipairs(partNames) do
+                local part = model:FindFirstChild(name)
+                if part and part:IsA("BasePart") then
+                    part.Color = color
+                end
+            end
+        end
+    end
+
+    for _, item in ipairs(skin.clothing) do
+        local copy = item:Clone()
+        if copy then
+            copy.Parent = model
+        end
+    end
+
+    local head = model:FindFirstChild("Head")
+    if head and skin.face then
+        local old = head:FindFirstChildOfClass("Decal")
+        if old then
+            old:Destroy()
+        end
+        local face = skin.face:Clone()
+        if face then
+            face.Parent = head
+        end
+    end
+
+    for _, accessory in ipairs(skin.accessories) do
+        local copy = accessory:Clone()
+        if copy then
+            -- the welds point at the parts of the original character: nothing is simulated here, and the attachments place it
+            for _, descendant in ipairs(copy:GetDescendants()) do
+                if descendant:IsA("JointInstance") or descendant:IsA("WeldConstraint") then
+                    descendant:Destroy()
+                end
+            end
+            copy.Parent = model
+            placeAccessory(model, copy)
+        end
+    end
+end
+
+-- Where the body is and how big it is, from the body parts only: a hat or a pair of wings must not decide where the
+-- camera stands. Returns the center and the size.
+local function bodyBounds(model)
+    local minimum, maximum
+    for _, part in ipairs(model:GetChildren()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            local half = part.Size / 2
+            for x = -1, 1, 2 do
+                for y = -1, 1, 2 do
+                    for z = -1, 1, 2 do
+                        local corner = (part.CFrame * CFrame.new(half.X * x, half.Y * y, half.Z * z)).Position
+                        minimum = minimum and minimum:Min(corner) or corner
+                        maximum = maximum and maximum:Max(corner) or corner
+                    end
+                end
+            end
+        end
+    end
+    if not minimum then
+        local boundsCFrame, boundsSize = model:GetBoundingBox()
+        return boundsCFrame.Position, boundsSize
+    end
+    return (minimum + maximum) / 2, maximum - minimum
+end
+
 -- settings.rig: "R6", "R15" or "Auto" (default): the rig of the character you play, R15 when there is none.
 -- settings.flag: when given, the rig you pick with the R6 / R15 buttons is saved under this flag.
 -- hooks: { isActive = function() -> bool, connect = function(signal, handler), onTheme = function(callback) }
@@ -2488,34 +2747,63 @@ local function createAvatarPreview(container, settings, hooks)
             local player = Players.LocalPlayer
             local rig = rigToBuild()
 
-            -- 1) your avatar built as the rig you asked for (R6 or R15)
-            local ok, built = pcall(function()
-                if not cachedDescription then
-                    cachedDescription = Players:GetHumanoidDescriptionFromUserId(player.UserId)
+            -- the skin: the character you play, or else your account's avatar
+            local skin
+            local character = player.Character
+            if character and character:FindFirstChildOfClass("Humanoid") then
+                skin = skinFromCharacter(character)
+            else
+                local fetched, description = pcall(function()
+                    if not cachedDescription then
+                        cachedDescription = Players:GetHumanoidDescriptionFromUserId(player.UserId)
+                    end
+                    return cachedDescription
+                end)
+                if fetched and description then
+                    skin = skinFromDescription(description)
                 end
-                return Players:CreateHumanoidModelFromDescription(cachedDescription, rig == "R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15)
-            end)
-            if ok and typeof(built) == "Instance" then
+            end
+
+            -- 1) a plain rig of the right type, with your skin on it
+            local built = rig == "R6" and buildFakeR6() or buildEngineRig(rig)
+            if built then
+                dressRig(built, skin or emptySkin())
                 model = built
             end
 
-            -- 2) the avatar of your account, as it is saved (its rig may not be the one you asked for)
+            -- 2) if that fails: the engine dresses the avatar of your account (its accessories are placed here)
+            if not model then
+                local ok, fromDescription = pcall(function()
+                    if not cachedDescription then
+                        cachedDescription = Players:GetHumanoidDescriptionFromUserId(player.UserId)
+                    end
+                    return Players:CreateHumanoidModelFromDescription(cachedDescription, rig == "R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15)
+                end)
+                if ok and typeof(fromDescription) == "Instance" then
+                    placeAccessories(fromDescription)
+                    model = fromDescription
+                end
+            end
+
+            -- 3) the avatar of your account, as it is saved
             if not model then
                 local fetched, result = pcall(function()
                     return Players:CreateHumanoidModelFromUserId(player.UserId)
                 end)
                 if fetched and typeof(result) == "Instance" then
+                    placeAccessories(result)
                     model = result
                 end
             end
 
-            -- 3) a copy of the character you are playing
+            -- 4) a copy of the character you are playing
             if not model and player.Character then
                 player.Character.Archivable = true
                 local copied, copy = pcall(function()
                     return player.Character:Clone()
                 end)
                 if copied and copy then
+                    placeAccessories(copy)
                     model = copy
                 end
             end
@@ -2561,8 +2849,8 @@ local function createAvatarPreview(container, settings, hooks)
             end
 
             model:PivotTo(CFrame.new())
-            local boundsCFrame, boundsSize = model:GetBoundingBox()
-            center, size, basePivot = boundsCFrame.Position, boundsSize, model:GetPivot()
+            local bodyCenter, bodySize = bodyBounds(model)
+            center, size, basePivot = bodyCenter, bodySize, model:GetPivot()
             model.Parent = viewport
             avatar = model
             rigShown = detectRig(model) -- what is really on screen
