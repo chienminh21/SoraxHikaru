@@ -1,16 +1,9 @@
 --@part features/avatar-preview
--- Avatar preview: a box in a module that shows YOUR avatar with the effects of an ESP, so you see what the values you
--- set will look like: highlight (fill and outline), box, name and health bar. It is made with Module:create_preview.
---
--- Highlight instances do not render inside a ViewportFrame, so the highlight is drawn another way: a see-through copy of
--- the avatar (the fill) and eight copies pushed a little to every side behind it (the outline).
---
--- The preview can follow your controls by itself: Bind tells it which flags to read (see Module:create_preview).
 local PREVIEW_FILL = Color3.fromRGB(255, 0, 0)
 local PREVIEW_WHITE = Color3.fromRGB(255, 255, 255)
 local PREVIEW_FOV = 35
 
--- A number bound to a flag: "flag" (the value is used as it is, 0 to 1) or { Flag = "flag", Max = 100 } (divided by Max)
+
 local function readBoundNumber(spec, flags)
     local flag, max = spec, 1
     if type(spec) == "table" then
@@ -23,7 +16,7 @@ local function readBoundNumber(spec, flags)
     return math.clamp(value / max, 0, 1)
 end
 
--- A color picker flag is saved as { R, G, B, A }. Returns the color and its alpha (nil without an alpha bar)
+
 local function readBoundColor(flag, flags)
     local value = flags[flag]
     if type(value) == "table" and type(value.R) == "number" and type(value.G) == "number" and type(value.B) == "number" then
@@ -32,8 +25,6 @@ local function readBoundColor(flag, flags)
     return nil
 end
 
--- What the preview shows for the bound flags. Whatever is not bound, or has no value yet, keeps its default.
--- A color with an alpha sets the transparency of the highlight too (unless a transparency flag is bound).
 local function resolvePreviewState(bindings, flags)
     local state = {
         Highlight = { Enabled = false, FillColor = PREVIEW_FILL, FillTransparency = 0.5, OutlineColor = PREVIEW_WHITE, OutlineTransparency = 0 },
