@@ -2024,6 +2024,17 @@ local PREVIEW_FILL = Color3.fromRGB(255, 0, 0)
 local PREVIEW_WHITE = Color3.fromRGB(255, 255, 255)
 local PREVIEW_FOV = 35
 
+-- "R6", "r6" or 6 -> "R6"; "R15", "r15" or 15 -> "R15"; anything else -> nil ("Auto" is handled by the caller)
+local function normalizeRig(value)
+    local text = string.upper(tostring(value))
+    if text == "R6" or text == "6" then
+        return "R6"
+    elseif text == "R15" or text == "15" then
+        return "R15"
+    end
+    return nil
+end
+
 -- A number bound to a flag: "flag" (the value is used as it is, 0 to 1) or { Flag = "flag", Max = 100 } (divided by Max)
 local function readBoundNumber(spec, flags)
     local flag, max = spec, 1
@@ -2124,6 +2135,8 @@ local function projectCameraSpace(x, y, z, fov, aspect)
     return 0.5 + (x / depth) / (tangent * aspect) / 2, 0.5 - (y / depth) / tangent / 2
 end
 
+-- settings.rig: "R6", "R15" or "Auto" (default): the rig of the character you play, R15 when there is none.
+-- settings.flag: when given, the rig you pick with the R6 / R15 buttons is saved under this flag.
 -- hooks: { isActive = function() -> bool, connect = function(signal, handler), onTheme = function(callback) }
 local function createAvatarPreview(container, settings, hooks)
     local preview = {}
@@ -2139,6 +2152,19 @@ local function createAvatarPreview(container, settings, hooks)
     local spinning = settings.rotate ~= false
     local dragging, dragFrom = false, 0
     local loadToken = 0
+
+    -- R6 or R15: the one asked for ("Auto" = the rig of your character), and the one on screen
+    local rigWanted = "Auto"
+    local rigShown = nil
+    local cachedDescription = nil
+    do
+        local saved = settings.flag and Library._config._flags[settings.flag]
+        if saved == "Auto" or normalizeRig(saved) then
+            rigWanted = saved == "Auto" and "Auto" or normalizeRig(saved)
+        elseif settings.rig == "Auto" or normalizeRig(settings.rig) then
+            rigWanted = settings.rig == "Auto" and "Auto" or normalizeRig(settings.rig)
+        end
+    end
 
     local viewport = mk("ViewportFrame", {
         Name = "PreviewViewport",
@@ -2185,6 +2211,48 @@ local function createAvatarPreview(container, settings, hooks)
         BorderSizePixel = 0,
         ZIndex = 7,
     }, HealthBack)
+    local RigLabel = mk("TextLabel", {
+        Name = "PreviewRigLabel",
+        Position = UDim2.fromOffset(8, 6),
+        Size = UDim2.fromOffset(110, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 10,
+        TextColor3 = CurrentTheme.TextSecondary,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "",
+        ZIndex = 9,
+    }, container)
+    local rigChips = {}
+    for index, rig in ipairs({ "R6", "R15" }) do
+        rigChips[rig] = mk("TextButton", {
+            Name = "PreviewRig" .. rig,
+            AutoButtonColor = false,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -8 - (2 - index) * 36, 0, 6),
+            Size = UDim2.fromOffset(32, 16),
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            Text = rig,
+            ZIndex = 9,
+        }, container)
+        mk("UICorner", { CornerRadius = UDim.new(0, 4) }, rigChips[rig])
+    end
+
+    -- The button of the rig on screen is lit, so you always see which one it is
+    local function paintRig()
+        local shown = rigShown or (rigWanted ~= "Auto" and rigWanted or nil)
+        for rig, chip in pairs(rigChips) do
+            local active = rig == shown
+            chip.BackgroundColor3 = active and CurrentTheme.Accent or CurrentTheme.Card
+            chip.TextColor3 = active and contrastText(CurrentTheme.Accent) or CurrentTheme.TextSecondary
+        end
+        RigLabel.TextColor3 = CurrentTheme.TextSecondary
+        RigLabel.Text = rigShown and (rigShown .. " avatar" .. (rigWanted == "Auto" and " (auto)" or "")) or ""
+    end
+    paintRig()
+
     local Status = mk("TextLabel", {
         Name = "Description", -- recolored with the secondary text color on theme changes
         Size = UDim2.fromScale(1, 1),
@@ -2368,25 +2436,61 @@ local function createAvatarPreview(container, settings, hooks)
     ---------------------------------------------------------------
     -- Loading the avatar (it is fetched, so it runs in its own thread)
     ---------------------------------------------------------------
+    local function detectRig(model)
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            return humanoid.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+        end
+        return model:FindFirstChild("Torso") and "R6" or "R15"
+    end
+
+    -- "Auto" follows the character you play (R15 when there is none)
+    local function rigToBuild()
+        if rigWanted ~= "Auto" then
+            return rigWanted
+        end
+        local character = Players.LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            return humanoid.RigType == Enum.HumanoidRigType.R6 and "R6" or "R15"
+        end
+        return "R15"
+    end
+
     local function loadAvatar()
         loadToken += 1
         local token = loadToken
         Status.Visible = true
         Status.Text = "Loading your avatar..."
+        paintRig()
 
         task.spawn(function()
             local model
             local player = Players.LocalPlayer
+            local rig = rigToBuild()
 
-            -- 1) the avatar of your account, in a neutral pose
-            local ok, result = pcall(function()
-                return Players:CreateHumanoidModelFromUserId(player.UserId)
+            -- 1) your avatar built as the rig you asked for (R6 or R15)
+            local ok, built = pcall(function()
+                if not cachedDescription then
+                    cachedDescription = Players:GetHumanoidDescriptionFromUserId(player.UserId)
+                end
+                return Players:CreateHumanoidModelFromDescription(cachedDescription, rig == "R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15)
             end)
-            if ok and typeof(result) == "Instance" then
-                model = result
+            if ok and typeof(built) == "Instance" then
+                model = built
             end
 
-            -- 2) a copy of the character you are playing
+            -- 2) the avatar of your account, as it is saved (its rig may not be the one you asked for)
+            if not model then
+                local fetched, result = pcall(function()
+                    return Players:CreateHumanoidModelFromUserId(player.UserId)
+                end)
+                if fetched and typeof(result) == "Instance" then
+                    model = result
+                end
+            end
+
+            -- 3) a copy of the character you are playing
             if not model and player.Character then
                 player.Character.Archivable = true
                 local copied, copy = pcall(function()
@@ -2408,7 +2512,7 @@ local function createAvatarPreview(container, settings, hooks)
                 return
             end
 
-            -- replace the old one (Refresh)
+            -- replace the old one (Refresh, or another rig)
             if avatar then
                 avatar:Destroy()
             end
@@ -2442,8 +2546,10 @@ local function createAvatarPreview(container, settings, hooks)
             center, size, basePivot = boundsCFrame.Position, boundsSize, model:GetPivot()
             model.Parent = viewport
             avatar = model
+            rigShown = detectRig(model) -- what is really on screen
 
             Status.Visible = false
+            paintRig()
             placeCamera()
             layoutOverlay()
             lastSignature = nil
@@ -2502,6 +2608,7 @@ local function createAvatarPreview(container, settings, hooks)
 
     hooks.onTheme(function()
         Status.TextColor3 = CurrentTheme.TextSecondary
+        paintRig()
     end)
 
     ---------------------------------------------------------------
@@ -2547,6 +2654,35 @@ local function createAvatarPreview(container, settings, hooks)
 
     function preview:Refresh()
         loadAvatar()
+    end
+
+    -- "R6", "R15" or "Auto". Loads the avatar again with that rig. Returns false for anything else.
+    function preview:SetRig(rig)
+        local wanted = (rig == "Auto") and "Auto" or normalizeRig(rig)
+        if not wanted then
+            warn("[Sora x Hikaru] SetRig needs \"R6\", \"R15\" or \"Auto\"")
+            return false
+        end
+        if settings.flag then
+            Library._config._flags[settings.flag] = wanted
+            Config:save(game.GameId, Library._config)
+        end
+        if wanted ~= rigWanted or not avatar then
+            rigWanted = wanted
+            loadAvatar()
+        end
+        return true
+    end
+
+    -- The rig on screen: "R6" or "R15" (nil while the avatar is loading for the first time)
+    function preview:GetRig()
+        return rigShown
+    end
+
+    for rig, chip in pairs(rigChips) do
+        chip.MouseButton1Click:Connect(function()
+            preview:SetRig(rig)
+        end)
     end
 
     function preview:GetModel()
@@ -9999,7 +10135,9 @@ function Library:create_ui()
             end
 
             -- ===================== Preview =====================
-            -- Module:create_preview({ height = 150, rotate = true, outlineThickness = 1 })
+            -- Module:create_preview({ height = 150, rotate = true, outlineThickness = 1, rig = "Auto", flag = "esp_rig" })
+            -- rig: "R6", "R15" or "Auto" (the rig of your character). The two buttons in the corner switch it, the lit one is
+            -- the avatar on screen. With a flag, the rig you pick is saved.
             -- Shows your avatar with the effects of an ESP, so you can see the values you set:
             --   local preview = Module:create_preview({ height = 160 })
             --   preview:Bind({
@@ -10013,6 +10151,7 @@ function Library:create_ui()
             -- or without flags: preview:SetHighlight({ Enabled = true, FillColor = Color3, FillTransparency = 0.4, ... }),
             -- :SetBox({ Enabled, Color }), :SetName({ Enabled, Color }), :SetHealth({ Enabled, Value = 0..1 }).
             -- Drag the avatar to turn it. :SetRotation(false) stops the turning, :Refresh() loads the avatar again.
+            -- :SetRig("R6" | "R15" | "Auto") changes the rig, :GetRig() tells which one is on screen.
             function ModuleManager:create_preview(settings: any)
                 settings = settings or {}
                 LayoutOrderModule = LayoutOrderModule + 1
