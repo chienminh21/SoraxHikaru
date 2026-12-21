@@ -1,4 +1,17 @@
 -- Sora x Hikaru | Complete V1 Example
+--
+-- Controls on a module:  create_checkbox, create_mini_toggle, create_slider, create_range_slider, create_dropdown,
+--                        create_textbox, create_text, create_paragraph, create_button, create_feature, create_colorpicker,
+--                        create_playerlist, create_section, create_divider, create_tooltip
+-- Module options:        setting = true (gear: keybind, Hold mode, startup state, floating button, reset)
+--                        notification = true (bell: when and how long to notify, sound)
+-- On a tab:              create_theme_editor (live colors, save and share themes)
+--                        create_profile_module (named configurations that apply to the open window)
+-- Notifications:         Library:Notify({ Title, Content, Type, Duration })  works in old, new and dynamic style
+-- Optional visuals:      TabHighlight, ModuleGlow, SliderBubble, ColorPickerAlpha, NotificationHistory, ArrayList,
+--                        CommandPalette, ResizableWindow. ALL OF THEM ARE OFF unless you set them to true in GG.
+-- Preview:               Module:create_preview (your avatar with highlight, box, name and health bar). It exists only
+--                        where you call it, so it needs no config.
 
 -- Configuration
 
@@ -9,25 +22,44 @@ getgenv().GG = {
     Theme = "PureBlack",
 
     ToggleKey = Enum.KeyCode.Insert,
-    NotifyMode = "new",
+    NotifyMode = "new",                 -- "new" | "old" | "dynamic" (Dynamic Island: d.lua for dark themes, n.lua for light)
 
     Search = true,
     SearchKey = Enum.KeyCode.F,
 
     Transparency = 0.15,
-    NotificationSoundId = nil,
+    NotificationSoundId = nil,          -- "rbxassetid://..." to hear something when a module's Sound option is on
 
     GalacticText = true,
-
-    TextColor = Color3.fromRGB(225, 225, 230),
-    TextSecondaryColor = Color3.fromRGB(155, 155, 165),
-    AccentColor = Color3.fromRGB(205, 205, 215),
-
     GalacticColor1 = Color3.fromRGB(225, 225, 230),
     GalacticColor2 = Color3.fromRGB(120, 120, 130),
     GalacticSpeed = 1.2,
 
-    Watermark = false,
+    -- Do not set TextColor / TextSecondaryColor / AccentColor here: they override the colors of EVERY theme
+    -- (the Light theme would keep light gray text). Put the colors in the theme instead, like PureBlack below.
+
+    -- Dynamic Island from your device (optional). The files go in the workspace folder too:
+    -- d.lua is used with dark themes, n.lua (the glass one) with light themes.
+    -- DynamicIslandModules = {
+    --     Dark = function() return loadstring(readfile("d.lua"))() end,
+    --     Light = function() return loadstring(readfile("n.lua") .. "\nreturn Notify")() end,  -- n.lua has no return of its own
+    -- },
+
+    -- Optional visual features. Each one is OFF unless it is set to true (remove a line or write false to keep it off).
+    TabHighlight = true,                -- a box slides to the selected tab
+    ModuleGlow = true,                  -- the border of an enabled module takes the accent color
+    SliderBubble = true,                -- a bubble with the value while you drag a slider
+    ColorPickerAlpha = true,            -- an alpha bar in the color pickers (alpha = false on a picker opts out)
+    NotificationHistory = true,         -- a bell button with the list of past notifications and a badge
+    ArrayList = true,                   -- the enabled modules, listed in a corner of the screen
+    ArrayListPosition = "TopRight",     -- TopLeft | TopRight | BottomLeft | BottomRight
+    CommandPalette = true,              -- Ctrl + K: jump to any feature or run a command
+    CommandPaletteKey = Enum.KeyCode.K,
+    ResizableWindow = true,             -- a handle in the bottom right corner (the window is scaled)
+    WindowMinScale = 0.6,
+    WindowMaxScale = 1.6,
+
+    Watermark = false,                  -- false: no watermark and no "Show watermark" button
     WatermarkIcon = "rbxassetid://76051962811019",
     WatermarkSize = 40,
     WatermarkPosition = "TopLeft",
@@ -66,16 +98,31 @@ getgenv().GG = {
 
 local BASE = "https://raw.githubusercontent.com/chienminh21/SoraxHikaru/main/"
 
-local Library = loadstring(game:HttpGet(BASE .. "Lib/UI.lua"))()
+-- The UI is read from a file on your device when it exists (put UI.lua in the executor's workspace folder),
+-- otherwise it is downloaded from GitHub. Set LOCAL_UI to nil to always download.
+local LOCAL_UI = "UI.lua"
+
+local source
+if LOCAL_UI and isfile and isfile(LOCAL_UI) then
+    source = readfile(LOCAL_UI)
+    print("[Example] UI loaded from the file " .. LOCAL_UI)
+else
+    source = game:HttpGet(BASE .. "Lib/UI.lua")
+    print("[Example] UI downloaded from GitHub")
+end
+
+local Library = loadstring(source)()
 local Window = Library.new()
 
-local flags = Library._config._flags
-local ready = false
+local flags = Library._config._flags    -- saved values by flag (the same table is kept when a profile loads)
+local ready = false                     -- dropdowns call their callback when they are created: wait until the UI is loaded
 
 -- Main tab
 
 local Main = Window:create_tab("Main", "home")
 
+-- Click the gear for: Keybind, Activation Mode (Toggle / Hold), Startup State, Show Status, Show Button, Reset.
+-- Click the bell for: Enabled, On Enabled, On Disabled, Sound, Duration.
 local AutoParry = Main:create_module({
     title = "Auto Parry",
     description = "Example module with settings and notifications",
@@ -99,6 +146,7 @@ AutoParry:create_slider({
 
     round_number = true,
 
+    -- the fill is left_color on the left and moves towards max_color as the slider nears its maximum
     left_color = Color3.fromRGB(255, 255, 255),
     max_color = Color3.fromRGB(0, 0, 0),
 
@@ -152,6 +200,8 @@ AutoParry:create_checkbox({
     end,
 })
 
+-- Mini toggle: a secondary toggle under the module, like a checkbox but drawn as a small switch.
+-- Middle click the row to give it a key (Backspace removes it).
 AutoParry:create_mini_toggle({
     title = "Only When Target Is Near",
     flag = "parry_near",
@@ -164,7 +214,7 @@ AutoParry:create_mini_toggle({
 
 Main:create_module({
     title = "Kill Aura",
-    description = "Module with settings",
+    description = "Module with settings (try Hold mode)",
     flag = "kill_aura",
     section = "right",
     setting = true,
@@ -329,6 +379,7 @@ Toggles:create_checkbox({
     end,
 })
 
+-- create_mini_toggle returns a controller: :Set(state)  :Get()  :Toggle()  :SetTitle(text)
 local miniToggle = Toggles:create_mini_toggle({
     title = "Mini Toggle",
     flag = "exp_mini_toggle",
@@ -347,7 +398,8 @@ Toggles:create_button({
     end,
 })
 
--- Dropdown examples
+-- Dropdown examples. Put dropdowns and color pickers last in a module: they open downwards and the
+-- frame grows to fit them.
 
 local Dropdowns = Exp:create_module({
     title = "Dropdowns",
@@ -514,7 +566,8 @@ Buttons:create_button({
     end,
 })
 
--- Color picker examples
+-- Color picker examples: click a row and the picker opens right under it (saturation / brightness area and hue bar).
+-- The callback runs while you drag. :Set(color) changes it from code, :Get() reads it.
 
 local ColorPickers = Exp:create_module({
     title = "Color Pickers",
@@ -525,29 +578,7 @@ local ColorPickers = Exp:create_module({
     callback = function(state) end,
 })
 
-local expColor = ColorPickers:create_colorpicker({
-    title = "Default Color",
-    flag = "exp_color_default",
-
-    default = Color3.fromRGB(205, 205, 215),
-    notify = false,
-
-    callback = function(color)
-        print("Selected Color:", color)
-    end,
-})
-
-ColorPickers:create_colorpicker({
-    title = "Red Color",
-    flag = "exp_color_red",
-
-    default = Color3.fromRGB(255, 70, 70),
-    notify = false,
-
-    callback = function(color)
-        print("Red Picker:", color)
-    end,
-})
+local expColor
 
 ColorPickers:create_button({
     title = "Reset First Color",
@@ -557,88 +588,184 @@ ColorPickers:create_button({
     end,
 })
 
+expColor = ColorPickers:create_colorpicker({
+    title = "Default Color",
+    flag = "exp_color_default",
+
+    default = Color3.fromRGB(205, 205, 215),
+
+    callback = function(color)
+        print("Selected Color:", color)
+    end,
+})
+
+-- With alpha (GG.ColorPickerAlpha, or alpha = true on one picker) the callback gets the alpha as its second argument.
+-- :GetAlpha() reads it and :Set(color, alpha) changes both.
+ColorPickers:create_colorpicker({
+    title = "Color With Alpha",
+    flag = "exp_color_alpha",
+
+    default = Color3.fromRGB(80, 160, 255),
+    alpha = true,
+
+    callback = function(color, alpha)
+        print("Color:", color, "Alpha:", alpha)
+    end,
+})
+
+ColorPickers:create_colorpicker({
+    title = "Red Color (no alpha)",
+    flag = "exp_color_red",
+
+    default = Color3.fromRGB(255, 70, 70),
+    alpha = false,
+
+    callback = function(color)
+        print("Red Picker:", color)
+    end,
+})
+
+-- ESP tab: a preview of your own avatar that shows the effects while you change the values
+
+local Esp = Window:create_tab("ESP", "eye")
+
+local EspModule = Esp:create_module({
+    title = "Player ESP",
+    description = "With a live preview of your avatar",
+    flag = "esp_module",
+    section = "left",
+
+    callback = function(state)
+        print("Player ESP:", state)
+    end,
+})
+
+EspModule:create_checkbox({ title = "Highlight", flag = "esp_highlight", callback = function(state) end })
+EspModule:create_checkbox({ title = "Box", flag = "esp_box", callback = function(state) end })
+EspModule:create_checkbox({ title = "Name", flag = "esp_name", callback = function(state) end })
+EspModule:create_checkbox({ title = "Health Bar", flag = "esp_health", callback = function(state) end })
+EspModule:create_checkbox({ title = "Health Number", flag = "esp_health_text", callback = function(state) end })
+
+EspModule:create_slider({
+    title = "Health (preview)",
+    flag = "esp_health_value",
+
+    minimum_value = 0,
+    maximum_value = 100,
+    value = 100,
+
+    round_number = true,
+
+    callback = function(value) end,
+})
+
+-- The preview is a big panel for the right column of the tab: your avatar, looking at you, in a framed box.
+-- It loads the avatar of your account (or a copy of your character) and works only while this tab is open. Drag the
+-- avatar to turn it, or pass rotate = true to make it turn by itself.
+-- rig: "R6", "R15" or "Auto" (the rig of the character you play). The R6 / R15 buttons in its corner switch it and the
+-- lit one is the avatar on screen. With a flag, the rig you pick is saved.
+-- (Module:create_preview makes a small preview inside a module instead.)
+local preview = Esp:create_preview_panel({
+    title = "ESP Preview",
+    section = "right",
+    height = 400,
+    rig = "Auto",
+    flag = "esp_preview_rig",
+})
+
+-- Bind: the preview reads these flags by itself, so no callback is needed. Change a value, the preview follows.
+--   boolean flags:   Highlight, Box, Name, Health
+--   color flags:     HighlightFill, HighlightOutline, BoxColor, NameColor (an alpha bar sets the transparency)
+--   number flags:    HighlightFillTransparency, HighlightOutlineTransparency, HealthValue
+--                    written "flag" (0 to 1) or { Flag = "flag", Max = 100 } (divided by Max)
+preview:Bind({
+    Highlight = "esp_highlight",
+    HighlightFill = "esp_fill",
+    HighlightOutline = "esp_outline",
+    Box = "esp_box",
+    BoxColor = "esp_box_color",
+    BoxStyle = "esp_box_style",              -- a dropdown with the options "Full" and "Corner"
+    BoxFill = "esp_box_fill",                -- the box is filled with this color (its alpha is the transparency)
+    Name = "esp_name",
+    Health = "esp_health",
+    HealthText = "esp_health_text",          -- the number next to the health bar
+    HealthValue = { Flag = "esp_health_value", Max = 100 },
+})
+-- Without flags: preview:SetHighlight({ Enabled = true, FillColor = Color3.fromRGB(255, 0, 0), FillTransparency = 0.5,
+--                                       OutlineColor = Color3.new(1, 1, 1), OutlineTransparency = 0 })
+--                preview:SetBox({ Enabled = true, Color = Color3.new(1, 1, 1) })   preview:SetName({ Enabled = true })
+--                preview:SetHealth({ Enabled = true, Value = 0.6 })   preview:SetRotation(false)   preview:Refresh()
+--                preview:SetRig("R6")   preview:GetRig()   -- "R6" or "R15"
+
+-- color pickers last: they open downwards
+EspModule:create_colorpicker({
+    title = "Fill Color",
+    flag = "esp_fill",
+
+    default = Color3.fromRGB(255, 70, 70),
+    alpha = true, -- the alpha bar is the transparency of the fill (0 = nothing, 1 = solid)
+
+    callback = function(color, alpha) end,
+})
+
+EspModule:create_colorpicker({
+    title = "Outline Color",
+    flag = "esp_outline",
+
+    default = Color3.fromRGB(255, 255, 255),
+    alpha = false,
+
+    callback = function(color) end,
+})
+
+EspModule:create_colorpicker({
+    title = "Box Color",
+    flag = "esp_box_color",
+
+    default = Color3.fromRGB(255, 255, 255),
+    alpha = false,
+
+    callback = function(color) end,
+})
+
+EspModule:create_colorpicker({
+    title = "Box Fill",
+    flag = "esp_box_fill",
+
+    default = Color3.fromRGB(255, 255, 255),
+    alpha = true,
+
+    callback = function(color, alpha) end,
+})
+
+-- the dropdown is last: it opens downwards
+EspModule:create_dropdown({
+    title = "Box Style",
+    flag = "esp_box_style",
+
+    options = {
+        "Full",
+        "Corner",
+    },
+
+    maximum_options = 2,
+
+    callback = function(style) end,
+})
+
 -- Themes tab
 
 local Themes = Window:create_tab("Themes", "palette")
 
-local ThemeMod = Themes:create_module({
-    title = "Theme Selection",
-    description = "Change the UI theme",
-    flag = "theme_selection",
-    section = "left",
-
-    callback = function(state) end,
-})
-
-ThemeMod:create_dropdown({
-    title = "Available Themes",
-    flag = "theme_choice",
-
-    options = Library.GetThemes(),
-    maximum_options = 6,
-
-    callback = function(option)
-        if ready then
-            Library.SetTheme(option)
-        end
-    end,
-})
-
-ThemeMod:create_button({
-    title = "Restore PureBlack",
-
-    callback = function()
-        Library.SetTheme("PureBlack")
-    end,
-})
-
-local ThemeColors = Themes:create_module({
-    title = "Theme Colors",
-    description = "Customize individual UI colors",
-    flag = "theme_colors",
+-- The theme editor adds two modules:
+--   Colors  (section): every color of the UI, repainted live while you drag
+--   Themes  (themes_section): pick a theme, save your colors as a theme, delete, copy / paste a theme code
+-- Saved themes load again at start-up and show up in Library.GetThemes().
+Themes:create_theme_editor({
+    title = "Theme Editor",
     section = "right",
-
-    callback = function(state) end,
+    themes_section = "left",
 })
-
-local initialColors = Library.GetThemeColors()
-
-local function createThemeColorPicker(title, flag, colorKey)
-    local defaultColor = initialColors[colorKey]
-
-    if typeof(defaultColor) ~= "Color3" then
-        warn("[Sora x Hikaru] Missing theme color:", colorKey)
-        return
-    end
-
-    return ThemeColors:create_colorpicker({
-        title = title,
-        flag = flag,
-
-        default = defaultColor,
-        notify = false,
-
-        callback = function(color)
-            if ready then
-                Library.SetThemeColor(colorKey, color)
-            end
-        end,
-    })
-end
-
-createThemeColorPicker("Background", "theme_background", "Background")
-createThemeColorPicker("Secondary Background", "theme_background_secondary", "BackgroundSecondary")
-createThemeColorPicker("Module Background", "theme_module_background", "ModuleBackground")
-createThemeColorPicker("Primary Text", "theme_text_primary", "TextPrimary")
-createThemeColorPicker("Secondary Text", "theme_text_secondary", "TextSecondary")
-createThemeColorPicker("Accent", "theme_accent", "Accent")
-createThemeColorPicker("Accent Hover", "theme_accent_hover", "AccentHover")
-createThemeColorPicker("Border", "theme_stroke", "Stroke")
-createThemeColorPicker("Divider", "theme_divider", "Divider")
-createThemeColorPicker("Toggle Off", "theme_toggle_off", "ToggleOff")
-createThemeColorPicker("Card Background", "theme_card", "Card")
-
--- Appearance settings
 
 local Appearance = Themes:create_module({
     title = "Appearance",
@@ -696,6 +823,20 @@ local Notifications = Settings:create_module({
     callback = function(state) end,
 })
 
+-- The main API: any script can call it, whatever the style (old, new or dynamic) is
+Notifications:create_button({
+    title = "Library:Notify({...})",
+
+    callback = function()
+        Library:Notify({
+            Title = "Sora x Hikaru",
+            Content = "Configuration loaded.",
+            Type = "Success",           -- Success | Error | Warning | Info
+            Duration = 4,
+        })
+    end,
+})
+
 Notifications:create_button({
     title = "Info Notification",
 
@@ -744,25 +885,6 @@ Notifications:create_button({
     end,
 })
 
-Notifications:create_dropdown({
-    title = "Notification Style",
-    flag = "settings_notify_style",
-
-    options = {
-        "new",
-        "old",
-        "dynamic",
-    },
-
-    maximum_options = 3,
-
-    callback = function(mode)
-        if ready then
-            Library.SetNotifyMode(mode)
-        end
-    end,
-})
-
 Notifications:create_button({
     title = "Dynamic Island Live Activity",
 
@@ -776,6 +898,7 @@ Notifications:create_button({
             return
         end
 
+        -- GetDynamicIsland returns the island itself: LiveActivity, Update, Dismiss, SetSound...
         local island = Library.GetDynamicIsland()
 
         if island then
@@ -800,6 +923,26 @@ Notifications:create_button({
             type = "info",
             icon = "rocket",
         })
+    end,
+})
+
+-- keep the dropdown last: it opens downwards
+Notifications:create_dropdown({
+    title = "Notification Style",
+    flag = "settings_notify_style",
+
+    options = {
+        "new",
+        "old",
+        "dynamic",
+    },
+
+    maximum_options = 3,
+
+    callback = function(mode)
+        if ready then
+            Library.SetNotifyMode(mode)
+        end
     end,
 })
 
@@ -927,6 +1070,101 @@ General:create_paragraph({
     text = "Insert: Show or hide the UI. Ctrl + F: Open search.",
 })
 
+-- Profiles: save the state of your features under a name and load it again at any time, without rebuilding the UI.
+-- A profile holds every control value, the keybinds and the module settings. The theme, the notification style
+-- and the window position are not part of a profile.
+-- Without UI:  Library.SaveProfile("Legit")  Library.LoadProfile("Legit")  Library.GetProfiles()
+--              Library.DeleteProfile("Legit")  Library.ExportProfile("Legit")  Library.ImportProfile("Copy", code)
+Settings:create_profile_module({
+    title = "Profiles",
+    section = "right",
+})
+
+-- Visual features (they need the matching GG option set to true, see the top of this file)
+
+local Visual = Settings:create_module({
+    title = "Visual",
+    description = "Palette, history, array list, window size",
+    flag = "settings_visual",
+    section = "right",
+
+    callback = function(state) end,
+})
+
+Visual:create_button({
+    title = "Command Palette (Ctrl + K)",
+
+    callback = function()
+        Library.OpenCommandPalette()
+    end,
+})
+
+Visual:create_button({
+    title = "Notification History",
+
+    callback = function()
+        Library.OpenNotificationHistory()
+    end,
+})
+
+-- Your own commands show up in the palette. Name and Callback are required.
+Library.AddCommand({
+    Name = "Say hello",
+    Description = "Shows a notification",
+    Keywords = "greet test",
+    Callback = function()
+        Library:Notify({ Title = "Sora x Hikaru", Content = "Hello from the command palette.", Type = "Info", Duration = 3 })
+    end,
+})
+
+Visual:create_checkbox({
+    title = "Array List",
+    flag = "settings_arraylist",
+
+    callback = function(state)
+        if ready then
+            Library.SetArrayList(state)
+        end
+    end,
+})
+
+Visual:create_button({
+    title = "Window Size: Smaller",
+
+    callback = function()
+        Library.SetWindowScale(Library.GetWindowScale() - 0.1)
+    end,
+})
+
+Visual:create_button({
+    title = "Window Size: Bigger",
+
+    callback = function()
+        Library.SetWindowScale(Library.GetWindowScale() + 0.1)
+    end,
+})
+
+-- keep the dropdown last: it opens downwards
+Visual:create_dropdown({
+    title = "Array List Position",
+    flag = "settings_arraylist_position",
+
+    options = {
+        "TopRight",
+        "TopLeft",
+        "BottomRight",
+        "BottomLeft",
+    },
+
+    maximum_options = 4,
+
+    callback = function(position)
+        if ready then
+            Library.SetArrayListPosition(position)
+        end
+    end,
+})
+
 -- Configuration settings
 
 local Config = Settings:create_module({
@@ -978,8 +1216,9 @@ Main:Select()
 
 ready = true
 
-Library.Notify.Success(
-    "Sora x Hikaru",
-    "PureBlack loaded successfully. Press Insert to hide or show the UI.",
-    4
-)
+Library:Notify({
+    Title = "Sora x Hikaru",
+    Content = "PureBlack loaded successfully. Press Insert to hide or show the UI.",
+    Type = "Success",
+    Duration = 4,
+})
