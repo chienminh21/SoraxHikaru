@@ -2037,6 +2037,17 @@ local function isGuiShown(object)
     return false
 end
 
+-- "Full" or "Corner" (any capitalization); nil for anything else
+local function normalizeBoxStyle(value)
+    local text = string.lower(tostring(value))
+    if text == "full" then
+        return "Full"
+    elseif text == "corner" or text == "corners" then
+        return "Corner"
+    end
+    return nil
+end
+
 -- "R6", "r6" or 6 -> "R6"; "R15", "r15" or 15 -> "R15"; anything else -> nil ("Auto" is handled by the caller)
 local function normalizeRig(value)
     local text = string.upper(tostring(value))
@@ -2075,9 +2086,9 @@ end
 local function resolvePreviewState(bindings, flags)
     local state = {
         Highlight = { Enabled = false, FillColor = PREVIEW_FILL, FillTransparency = 0.5, OutlineColor = PREVIEW_WHITE, OutlineTransparency = 0 },
-        Box = { Enabled = false, Color = PREVIEW_WHITE },
-        Name = { Enabled = false, Color = PREVIEW_WHITE },
-        Health = { Enabled = false, Value = 1 },
+        Box = { Enabled = false, Color = PREVIEW_WHITE, Style = "Full", FillColor = nil, FillTransparency = 1 },
+        Name = { Enabled = false, Color = PREVIEW_WHITE, Text = nil },
+        Health = { Enabled = false, Value = 1, ShowValue = true },
     }
 
     local function toggle(key, target)
@@ -2110,11 +2121,28 @@ local function resolvePreviewState(bindings, flags)
 
     toggle("Box", state.Box)
     paint("BoxColor", nil, state.Box, "Color", nil)
+    if bindings.BoxStyle then
+        local style = normalizeBoxStyle(flags[bindings.BoxStyle])
+        if style then
+            state.Box.Style = style
+        end
+    end
+    paint("BoxFill", "BoxFillTransparency", state.Box, "FillColor", "FillTransparency")
+    -- a fill color without an alpha bar and without a transparency flag is shown a little see through
+    if bindings.BoxFill and not bindings.BoxFillTransparency and state.Box.FillColor then
+        local saved = flags[bindings.BoxFill]
+        if type(saved) == "table" and saved.A == nil then
+            state.Box.FillTransparency = 0.8
+        end
+    end
 
     toggle("Name", state.Name)
     paint("NameColor", nil, state.Name, "Color", nil)
 
     toggle("Health", state.Health)
+    if bindings.HealthText then
+        state.Health.ShowValue = flags[bindings.HealthText] == true
+    end
     if bindings.HealthValue then
         local value = readBoundNumber(bindings.HealthValue, flags)
         if value then
@@ -2133,7 +2161,9 @@ local function previewSignature(state)
     local h, b, n, v = state.Highlight, state.Box, state.Name, state.Health
     return table.concat({
         tostring(h.Enabled), color(h.FillColor), string.format("%.3f", h.FillTransparency), color(h.OutlineColor), string.format("%.3f", h.OutlineTransparency),
-        tostring(b.Enabled), color(b.Color), tostring(n.Enabled), color(n.Color), tostring(v.Enabled), string.format("%.3f", v.Value),
+        tostring(b.Enabled), color(b.Color), b.Style, color(b.FillColor or b.Color), string.format("%.3f", b.FillTransparency),
+        tostring(n.Enabled), color(n.Color), tostring(n.Text or ""),
+        tostring(v.Enabled), string.format("%.3f", v.Value), tostring(v.ShowValue),
     }, "|")
 end
 
@@ -2409,6 +2439,29 @@ end
 
 -- settings.rig: "R6", "R15" or "Auto" (default): the rig of the character you play, R15 when there is none.
 -- settings.flag: when given, the rig you pick with the R6 / R15 buttons is saved under this flag.
+-- The rectangle (as fractions of the viewport) that holds a box of size sx, sy, sz, centered on cx, cy, cz and turned by yaw
+-- around the vertical axis through its center. toCamera(x, y, z) gives the point in camera space. nil when a corner is behind
+-- the camera. The box of the ESP is this rectangle, so it follows the avatar when it turns.
+local function projectBounds(cx, cy, cz, sx, sy, sz, yaw, toCamera, fov, aspect)
+    local cosine, sine = math.cos(yaw), math.sin(yaw)
+    local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+    for ix = -1, 1, 2 do
+        for iy = -1, 1, 2 do
+            for iz = -1, 1, 2 do
+                local dx, dy, dz = ix * sx / 2, iy * sy / 2, iz * sz / 2
+                local x, y, z = toCamera(cx + dx * cosine + dz * sine, cy + dy, cz - dx * sine + dz * cosine)
+                local fractionX, fractionY = projectCameraSpace(x, y, z, fov, aspect)
+                if not fractionX then
+                    return nil
+                end
+                left, right = math.min(left, fractionX), math.max(right, fractionX)
+                top, bottom = math.min(top, fractionY), math.max(bottom, fractionY)
+            end
+        end
+    end
+    return left, top, right, bottom
+end
+
 -- hooks: { isActive = function() -> bool, connect = function(signal, handler), onTheme = function(callback) }
 local function createAvatarPreview(container, settings, hooks)
     local preview = {}
@@ -2451,29 +2504,76 @@ local function createAvatarPreview(container, settings, hooks)
     viewport.CurrentCamera = camera
 
     local overlay = mk("Frame", { Name = "PreviewOverlay", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 5 }, container)
+    -- Box: the frame is the colored line of the "Full" style. Its children are the black edges (inside and outside the line),
+    -- the fill and, for the "Corner" style, eight short pieces.
+    local BLACK = Color3.new(0, 0, 0)
     local Box = mk("Frame", { Name = "PreviewBox", BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 6 }, overlay)
     local BoxStroke = mk("UIStroke", { Color = PREVIEW_WHITE, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, Box)
+    local BoxFill = mk("Frame", {
+        Name = "PreviewBoxFill",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = PREVIEW_WHITE,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ZIndex = 5,
+    }, Box)
+    local fullEdges = {}
+    for _, grow in ipairs({ 3, -3 }) do
+        local edge = mk("Frame", {
+            Name = "PreviewBoxEdge",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.new(1, grow, 1, grow),
+            BackgroundTransparency = 1,
+            ZIndex = 5,
+        }, Box)
+        mk("UIStroke", { Color = BLACK, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, edge)
+        table.insert(fullEdges, edge)
+    end
+    local cornerPieces = {}
+    for _, corner in ipairs({ { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } }) do
+        for _, horizontal in ipairs({ true, false }) do
+            local piece = mk("Frame", {
+                Name = "PreviewCorner",
+                AnchorPoint = Vector2.new(corner[1], corner[2]),
+                Position = UDim2.fromScale(corner[1], corner[2]),
+                Size = horizontal and UDim2.new(0.28, 0, 0, 2) or UDim2.new(0, 2, 0.2, 0),
+                BackgroundColor3 = PREVIEW_WHITE,
+                BorderSizePixel = 0,
+                Visible = false,
+                ZIndex = 7,
+            }, Box)
+            mk("UIStroke", { Color = BLACK, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, piece)
+            table.insert(cornerPieces, piece)
+        end
+    end
+
+    local defaultName = Players.LocalPlayer and Players.LocalPlayer.DisplayName or "Player"
     local NameLabel = mk("TextLabel", {
         Name = "PreviewName",
         AnchorPoint = Vector2.new(0.5, 1),
-        Size = UDim2.fromOffset(120, 14),
+        Size = UDim2.fromOffset(160, 16),
         BackgroundTransparency = 1,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
         TextColor3 = PREVIEW_WHITE,
-        TextStrokeTransparency = 0.5,
-        Text = Players.LocalPlayer and Players.LocalPlayer.DisplayName or "Player",
+        TextStrokeColor3 = BLACK,
+        TextStrokeTransparency = 0,
+        Text = defaultName,
         Visible = false,
-        ZIndex = 6,
+        ZIndex = 8,
     }, overlay)
+
+    -- Health bar: a dark bar with a black edge, filled from the bottom, with the value next to the top of the fill
     local HealthBack = mk("Frame", {
         Name = "PreviewHealth",
-        AnchorPoint = Vector2.new(1, 0),
-        BackgroundColor3 = Color3.fromRGB(20, 20, 24),
+        AnchorPoint = Vector2.new(0, 0),
+        BackgroundColor3 = Color3.fromRGB(14, 14, 16),
         BorderSizePixel = 0,
         Visible = false,
         ZIndex = 6,
     }, overlay)
+    mk("UIStroke", { Color = BLACK, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, HealthBack)
     local HealthFill = mk("Frame", {
         Name = "PreviewHealthFill",
         AnchorPoint = Vector2.new(0, 1),
@@ -2483,6 +2583,22 @@ local function createAvatarPreview(container, settings, hooks)
         BorderSizePixel = 0,
         ZIndex = 7,
     }, HealthBack)
+    mk("UIGradient", { Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(150, 150, 150)), Rotation = 90 }, HealthFill)
+    local HealthText = mk("TextLabel", {
+        Name = "PreviewHealthText",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Size = UDim2.fromOffset(26, 10),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        TextColor3 = PREVIEW_WHITE,
+        TextStrokeColor3 = BLACK,
+        TextStrokeTransparency = 0,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = "100",
+        Visible = false,
+        ZIndex = 8,
+    }, overlay)
     local RigLabel = mk("TextLabel", {
         Name = "PreviewRigLabel",
         Position = UDim2.fromOffset(8, 6),
@@ -2604,30 +2720,32 @@ local function createAvatarPreview(container, settings, hooks)
         camera.CFrame = CFrame.lookAt(center - Vector3.new(0, 0, distance), center)
     end
 
-    -- The 2D parts (box, name, health bar) are placed from the projection of the avatar at yaw 0
+    -- The box, the name and the health bar follow the rectangle that holds the avatar on the screen. It is worked out from
+    -- the box of the body turned by the same yaw as the avatar, so it gets narrower when the avatar turns sideways.
+    local OVERLAY_PADDING = 4 -- pixels between the avatar and the box
     local function layoutOverlay()
         if not avatar then
             return
         end
         local aspect = math.max(viewport.AbsoluteSize.X, 1) / math.max(viewport.AbsoluteSize.Y, 1)
-        local halfHeight, halfWidth = size.Y * 0.53, size.Y * 0.2
 
-        local function project(offsetX, offsetY)
-            local local3 = camera.CFrame:PointToObjectSpace(center + Vector3.new(offsetX, offsetY, 0))
-            return projectCameraSpace(local3.X, local3.Y, local3.Z, PREVIEW_FOV, aspect)
+        local function toCamera(x, y, z)
+            local point = camera.CFrame:PointToObjectSpace(Vector3.new(x, y, z))
+            return point.X, point.Y, point.Z
         end
 
-        local left, top = project(-halfWidth, halfHeight)
-        local right, bottom = project(halfWidth, -halfHeight)
-        if not (left and top and right and bottom) then
+        local left, top, right, bottom = projectBounds(center.X, center.Y, center.Z, size.X, size.Y, math.max(size.Z, 1.3), yaw, toCamera, PREVIEW_FOV, aspect)
+        if not left then
             return
         end
+        local pad = OVERLAY_PADDING
 
-        Box.Position = UDim2.fromScale(left, top)
-        Box.Size = UDim2.fromScale(right - left, bottom - top)
-        NameLabel.Position = UDim2.new((left + right) / 2, 0, top, -2)
-        HealthBack.Position = UDim2.new(left, -4, top, 0)
-        HealthBack.Size = UDim2.new(0, 3, bottom - top, 0)
+        Box.Position = UDim2.new(left, -pad, top, -pad)
+        Box.Size = UDim2.new(right - left, pad * 2, bottom - top, pad * 2)
+        NameLabel.Position = UDim2.new((left + right) / 2, 0, top, -pad - 5)
+        HealthBack.Position = UDim2.new(left, -pad - 8, top, -pad)
+        HealthBack.Size = UDim2.new(0, 5, bottom - top, pad * 2)
+        HealthText.Position = UDim2.new(left, -pad - 12, top + (bottom - top) * (1 - state.Health.Value), 0)
     end
 
     ---------------------------------------------------------------
@@ -2689,13 +2807,33 @@ local function createAvatarPreview(container, settings, hooks)
         end
         applyYaw()
 
-        Box.Visible = state.Box.Enabled
-        BoxStroke.Color = state.Box.Color
+        local box = state.Box
+        local full = box.Style ~= "Corner"
+        Box.Visible = box.Enabled
+        BoxStroke.Enabled = full
+        BoxStroke.Color = box.Color
+        for _, edge in ipairs(fullEdges) do
+            edge.Visible = full
+        end
+        for _, piece in ipairs(cornerPieces) do
+            piece.Visible = not full
+            piece.BackgroundColor3 = box.Color
+        end
+        BoxFill.BackgroundColor3 = box.FillColor or box.Color
+        BoxFill.BackgroundTransparency = box.FillTransparency
+
         NameLabel.Visible = state.Name.Enabled
         NameLabel.TextColor3 = state.Name.Color
-        HealthBack.Visible = state.Health.Enabled
-        HealthFill.Size = UDim2.fromScale(1, state.Health.Value)
-        HealthFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 230, 110), state.Health.Value)
+        NameLabel.Text = state.Name.Text or defaultName
+
+        local health = state.Health
+        HealthBack.Visible = health.Enabled
+        HealthFill.Size = UDim2.fromScale(1, health.Value)
+        HealthFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 230, 110), health.Value)
+        HealthText.Visible = health.Enabled and health.ShowValue
+        HealthText.Text = tostring(math.floor(health.Value * 100 + 0.5))
+
+        layoutOverlay()
     end
 
     local function poll()
@@ -2899,6 +3037,9 @@ local function createAvatarPreview(container, settings, hooks)
             yaw += delta * 0.6
         end
         applyYaw()
+        if state.Box.Enabled or state.Name.Enabled or state.Health.Enabled then
+            layoutOverlay()
+        end
 
         pollTimer += delta
         if pollTimer >= 0.1 then
@@ -2922,10 +3063,25 @@ local function createAvatarPreview(container, settings, hooks)
     ---------------------------------------------------------------
     -- API
     ---------------------------------------------------------------
-    local function merge(target, options)
-        for key, value in pairs(options or {}) do
-            if target[key] ~= nil then
-                target[key] = value
+    local PREVIEW_KEYS = {
+        Highlight = { "Enabled", "FillColor", "FillTransparency", "OutlineColor", "OutlineTransparency" },
+        Box = { "Enabled", "Color", "Style", "FillColor", "FillTransparency" },
+        Name = { "Enabled", "Color", "Text" },
+        Health = { "Enabled", "Value", "ShowValue" },
+    }
+
+    -- Takes the keys an effect knows; the others are ignored. A Style that is not Full or Corner is ignored too.
+    local function merge(kind, options)
+        local target = state[kind]
+        for _, key in ipairs(PREVIEW_KEYS[kind]) do
+            local value = (options or {})[key]
+            if value ~= nil then
+                if key == "Style" then
+                    value = normalizeBoxStyle(value)
+                end
+                if value ~= nil then
+                    target[key] = value
+                end
             end
         end
         lastSignature = nil
@@ -2938,6 +3094,10 @@ local function createAvatarPreview(container, settings, hooks)
     --   HighlightFillTransparency, HighlightOutlineTransparency, HealthValue
     --                                           number flags: "flag" (0 to 1) or { Flag = "flag", Max = 100 }
     --   BoxColor, NameColor                     color picker flags
+    --   BoxFill                                 color picker flag: the box is filled with it (an alpha bar sets the transparency)
+    --   BoxFillTransparency                     number flag
+    --   BoxStyle                                flag with the text "Full" or "Corner" (a dropdown)
+    --   HealthText                              boolean flag: the number next to the health bar
     function preview:Bind(map)
         bindings = {}
         for key, flag in pairs(map or {}) do
@@ -2951,10 +3111,10 @@ local function createAvatarPreview(container, settings, hooks)
         bindings = {}
     end
 
-    function preview:SetHighlight(options) merge(state.Highlight, options) end
-    function preview:SetBox(options) merge(state.Box, options) end
-    function preview:SetName(options) merge(state.Name, options) end
-    function preview:SetHealth(options) merge(state.Health, options) end
+    function preview:SetHighlight(options) merge("Highlight", options) end
+    function preview:SetBox(options) merge("Box", options) end
+    function preview:SetName(options) merge("Name", options) end
+    function preview:SetHealth(options) merge("Health", options) end
 
     function preview:SetRotation(enabled)
         spinning = enabled == true
