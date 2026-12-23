@@ -2013,6 +2013,273 @@ end
 
 function Library.CloseCommandPalette() end
 
+-- ESP drawing for the preview: a stand-in for the Drawing library (Square, Line, Text, Circle) that draws with Frames and
+-- labels, and a stand-in for Highlight. It lets the preview run YOUR ESP: write the ESP once as
+-- { Create(env), Update(object, target, settings), Remove(object) } and run it in the game with the real Drawing and in
+-- the preview with this one (see Preview:SetESP). What you see in the preview is then what your code draws.
+--
+-- Supported: Drawing.new("Square" | "Line" | "Text" | "Circle") with Visible, Color, Transparency, ZIndex, Remove() and
+--   Square: Position, Size, Thickness, Filled      Line: From, To, Thickness
+--   Text: Text, Size, Center, Outline, OutlineColor, Position, Font, TextBounds (read only)
+--   Circle: Position, Radius, Thickness, Filled
+-- Triangle, Quad and Image are accepted and ignored. Drawing.Fonts is there too. Positions are in the units of the
+-- preview (the same as target.Position).
+
+-- A line as a thin rotated frame: where its middle is, how long it is, and its angle in degrees
+local function lineGeometry(x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    return (x1 + x2) / 2, (y1 + y2) / 2, math.sqrt(dx * dx + dy * dy), math.deg(math.atan2(dy, dx))
+end
+
+-- A rectangle given as fractions of the preview (left, top, right, bottom) -> the numbers an ESP needs, in the units of
+-- the preview (width x height). Everything is plain numbers: { x, y } pairs for the points.
+local function targetFromRect(left, top, right, bottom, width, height)
+    local x, y = left * width, top * height
+    local boxWidth, boxHeight = (right - left) * width, (bottom - top) * height
+    return {
+        Position = { x, y },
+        Size = { boxWidth, boxHeight },
+        Center = { x + boxWidth / 2, y + boxHeight / 2 },
+        Top = { x + boxWidth / 2, y },
+        Bottom = { x + boxWidth / 2, y + boxHeight },
+        Origin = { width / 2, height }, -- where a tracer starts: the bottom center of the preview
+    }
+end
+
+local DRAWING_FONTS = { [0] = Enum.Font.Gotham, [1] = Enum.Font.SourceSansBold, [2] = Enum.Font.Code, [3] = Enum.Font.RobotoMono }
+
+-- layer: a Frame that fills the preview. Returns { Drawing, Flush, Destroy }.
+-- Changes are collected and drawn once per Flush (the preview flushes after every Update).
+local function createDrawingLayer(layer)
+    local dirty = {}
+    local all = {}
+    local warned = {}
+
+    local function newObject(class, defaults, instances, render)
+        local state = table.clone(defaults)
+        local alive = true
+        local object = {}
+        local function draw()
+            render(state)
+        end
+        local function mark()
+            dirty[object] = draw
+        end
+
+        setmetatable(object, {
+            __index = function(_, key)
+                if key == "Remove" or key == "Destroy" then
+                    return function()
+                        if alive then
+                            alive = false
+                            dirty[object] = nil
+                            instances.Frame:Destroy()
+                        end
+                    end
+                elseif key == "TextBounds" and class == "Text" then
+                    return TextService:GetTextSize(tostring(state.Text), state.Size, DRAWING_FONTS[state.Font] or Enum.Font.Gotham, Vector2.new(1000, 200))
+                elseif key == "ClassName" then
+                    return class
+                end
+                return state[key]
+            end,
+            __newindex = function(_, key, value)
+                state[key] = value
+                if alive then
+                    mark()
+                end
+            end,
+        })
+        all[object] = true
+        mark()
+        return object
+    end
+
+    local COMMON = { Visible = false, Color = Color3.new(1, 1, 1), Transparency = 1, ZIndex = 0 }
+    local function defaults(extra)
+        local result = table.clone(COMMON)
+        for key, value in pairs(extra) do
+            result[key] = value
+        end
+        return result
+    end
+
+    local factories = {}
+
+    factories.Square = function()
+        local frame = mk("Frame", { Name = "DrawingSquare", BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false }, layer)
+        local stroke = mk("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, frame)
+        return newObject("Square", defaults({ Position = Vector2.new(), Size = Vector2.new(), Thickness = 1, Filled = false }), { Frame = frame }, function(state)
+            frame.Visible = state.Visible
+            frame.ZIndex = 10 + state.ZIndex
+            frame.Position = UDim2.fromOffset(state.Position.X, state.Position.Y)
+            frame.Size = UDim2.fromOffset(state.Size.X, state.Size.Y)
+            if state.Filled then
+                frame.BackgroundColor3 = state.Color
+                frame.BackgroundTransparency = 1 - state.Transparency
+                stroke.Enabled = false
+            else
+                frame.BackgroundTransparency = 1
+                stroke.Enabled = true
+                stroke.Color = state.Color
+                stroke.Thickness = state.Thickness
+                stroke.Transparency = 1 - state.Transparency
+            end
+        end)
+    end
+
+    factories.Line = function()
+        local frame = mk("Frame", {
+            Name = "DrawingLine",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BorderSizePixel = 0,
+            Visible = false,
+        }, layer)
+        return newObject("Line", defaults({ From = Vector2.new(), To = Vector2.new(), Thickness = 1 }), { Frame = frame }, function(state)
+            local middleX, middleY, length, angle = lineGeometry(state.From.X, state.From.Y, state.To.X, state.To.Y)
+            frame.Visible = state.Visible
+            frame.ZIndex = 10 + state.ZIndex
+            frame.Position = UDim2.fromOffset(middleX, middleY)
+            frame.Size = UDim2.fromOffset(length, state.Thickness)
+            frame.Rotation = angle
+            frame.BackgroundColor3 = state.Color
+            frame.BackgroundTransparency = 1 - state.Transparency
+        end)
+    end
+
+    factories.Text = function()
+        local label = mk("TextLabel", {
+            Name = "DrawingText",
+            Size = UDim2.fromOffset(400, 20),
+            BackgroundTransparency = 1,
+            Visible = false,
+        }, layer)
+        return newObject("Text", defaults({ Text = "", Size = 13, Center = false, Outline = false, OutlineColor = Color3.new(0, 0, 0), Position = Vector2.new(), Font = 0 }), { Frame = label }, function(state)
+            label.Visible = state.Visible
+            label.ZIndex = 10 + state.ZIndex
+            label.Text = tostring(state.Text)
+            label.TextSize = state.Size
+            label.Font = DRAWING_FONTS[state.Font] or Enum.Font.Gotham
+            label.TextColor3 = state.Color
+            label.TextTransparency = 1 - state.Transparency
+            label.TextStrokeColor3 = state.OutlineColor
+            label.TextStrokeTransparency = state.Outline and 0 or 1
+            label.Size = UDim2.fromOffset(400, state.Size + 6)
+            -- like Drawing: Position is the top left of the text, or the middle of its top when Center is on
+            label.AnchorPoint = Vector2.new(state.Center and 0.5 or 0, 0)
+            label.TextXAlignment = state.Center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+            label.Position = UDim2.fromOffset(state.Position.X, state.Position.Y)
+        end)
+    end
+
+    factories.Circle = function()
+        local frame = mk("Frame", {
+            Name = "DrawingCircle",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Visible = false,
+        }, layer)
+        mk("UICorner", { CornerRadius = UDim.new(1, 0) }, frame)
+        local stroke = mk("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, frame)
+        return newObject("Circle", defaults({ Position = Vector2.new(), Radius = 0, Thickness = 1, Filled = false, NumSides = 0 }), { Frame = frame }, function(state)
+            frame.Visible = state.Visible
+            frame.ZIndex = 10 + state.ZIndex
+            frame.Position = UDim2.fromOffset(state.Position.X, state.Position.Y)
+            frame.Size = UDim2.fromOffset(state.Radius * 2, state.Radius * 2)
+            if state.Filled then
+                frame.BackgroundColor3 = state.Color
+                frame.BackgroundTransparency = 1 - state.Transparency
+                stroke.Enabled = false
+            else
+                frame.BackgroundTransparency = 1
+                stroke.Enabled = true
+                stroke.Color = state.Color
+                stroke.Thickness = state.Thickness
+                stroke.Transparency = 1 - state.Transparency
+            end
+        end)
+    end
+
+    local Drawing = { Fonts = { UI = 0, System = 1, Plex = 2, Monospace = 3 } }
+
+    function Drawing.new(class)
+        local factory = factories[class]
+        if not factory then
+            -- Triangle, Quad, Image: the script keeps working, nothing is drawn
+            if not warned[class] then
+                warned[class] = true
+                warn("[Sora x Hikaru] the preview cannot draw a " .. tostring(class) .. ", it is ignored")
+            end
+            local inert = {}
+            return setmetatable(inert, {
+                __index = function(_, key)
+                    if key == "Remove" or key == "Destroy" then
+                        return function() end
+                    end
+                    return rawget(inert, "_" .. tostring(key))
+                end,
+                __newindex = function(_, key, value)
+                    rawset(inert, "_" .. tostring(key), value)
+                end,
+            })
+        end
+        return factory()
+    end
+
+    local layerObject = { Drawing = Drawing }
+
+    -- draws what changed since the last Flush
+    function layerObject.Flush()
+        local pending = dirty
+        dirty = {}
+        for _, draw in pairs(pending) do
+            draw()
+        end
+    end
+
+    function layerObject.Destroy()
+        for _, child in ipairs(layer:GetChildren()) do
+            child:Destroy()
+        end
+        table.clear(dirty)
+        table.clear(all)
+    end
+
+    return layerObject
+end
+
+-- A stand-in for Instance.new("Highlight"): setting its properties changes the highlight of the preview.
+-- apply(changes) receives the table of the properties that are set.
+local function createHighlightShim(apply)
+    local state = {
+        Enabled = true,
+        FillColor = Color3.fromRGB(255, 0, 0), FillTransparency = 0.5,
+        OutlineColor = Color3.fromRGB(255, 255, 255), OutlineTransparency = 0,
+    }
+    local alive = true
+    local shim = {}
+    setmetatable(shim, {
+        __index = function(_, key)
+            if key == "Destroy" or key == "Remove" then
+                return function()
+                    alive = false
+                    state.Enabled = false
+                    apply(state)
+                end
+            end
+            return state[key]
+        end,
+        __newindex = function(_, key, value)
+            state[key] = value
+            if alive and (key == "Enabled" or key == "FillColor" or key == "FillTransparency" or key == "OutlineColor" or key == "OutlineTransparency") then
+                apply(state)
+            end
+        end,
+    })
+    return shim
+end
+
 -- Avatar preview: a box in a module that shows YOUR avatar with the effects of an ESP, so you see what the values you
 -- set will look like: highlight (fill and outline), box, name and health bar. It is made with Module:create_preview.
 --
@@ -2477,6 +2744,7 @@ local function createAvatarPreview(container, settings, hooks)
     local spinning = settings.rotate ~= false
     local dragging, dragFrom = false, 0
     local loadToken = 0
+    local custom = nil -- your own ESP, see preview:SetESP: { definition, object, settings, layer, highlight, lastError }
 
     -- R6 or R15: the one asked for ("Auto" = the rig of your character), and the one on screen
     local rigWanted = "Auto"
@@ -2640,6 +2908,9 @@ local function createAvatarPreview(container, settings, hooks)
         RigLabel.Text = rigShown and (rigShown .. " avatar" .. (rigWanted == "Auto" and " (auto)" or "")) or ""
     end
     paintRig()
+
+    -- where the drawings of your own ESP go (above the box, the name and the health bar of the preview)
+    local ESPLayer = mk("Frame", { Name = "PreviewESPLayer", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 10 }, container)
 
     local Status = mk("TextLabel", {
         Name = "Description", -- recolored with the secondary text color on theme changes
@@ -2809,7 +3080,7 @@ local function createAvatarPreview(container, settings, hooks)
 
         local box = state.Box
         local full = box.Style ~= "Corner"
-        Box.Visible = box.Enabled
+        Box.Visible = box.Enabled and not custom
         BoxStroke.Enabled = full
         BoxStroke.Color = box.Color
         for _, edge in ipairs(fullEdges) do
@@ -2822,18 +3093,105 @@ local function createAvatarPreview(container, settings, hooks)
         BoxFill.BackgroundColor3 = box.FillColor or box.Color
         BoxFill.BackgroundTransparency = box.FillTransparency
 
-        NameLabel.Visible = state.Name.Enabled
+        NameLabel.Visible = state.Name.Enabled and not custom
         NameLabel.TextColor3 = state.Name.Color
         NameLabel.Text = state.Name.Text or defaultName
 
         local health = state.Health
-        HealthBack.Visible = health.Enabled
+        HealthBack.Visible = health.Enabled and not custom
         HealthFill.Size = UDim2.fromScale(1, health.Value)
         HealthFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 230, 110), health.Value)
-        HealthText.Visible = health.Enabled and health.ShowValue
+        HealthText.Visible = health.Enabled and health.ShowValue and not custom
         HealthText.Text = tostring(math.floor(health.Value * 100 + 0.5))
 
         layoutOverlay()
+    end
+
+    ---------------------------------------------------------------
+    -- Your own ESP (preview:SetESP)
+    ---------------------------------------------------------------
+    local function uiScaleAbove()
+        local node = container
+        while node do
+            local found = node:FindFirstChildOfClass("UIScale")
+            if found then
+                return found.Scale
+            end
+            node = node.Parent
+        end
+        return 1
+    end
+
+    -- What the real ESP knows about a player, for the avatar of the preview. Positions are in the units of the preview.
+    local function buildTarget()
+        local aspect = math.max(viewport.AbsoluteSize.X, 1) / math.max(viewport.AbsoluteSize.Y, 1)
+        local function toCamera(x, y, z)
+            local point = camera.CFrame:PointToObjectSpace(Vector3.new(x, y, z))
+            return point.X, point.Y, point.Z
+        end
+        local left, top, right, bottom = projectBounds(center.X, center.Y, center.Z, size.X, size.Y, math.max(size.Z, 1.3), yaw, toCamera, PREVIEW_FOV, aspect)
+        if not left then
+            return nil
+        end
+
+        local scale = math.max(uiScaleAbove(), 0.01)
+        local width, height = overlay.AbsoluteSize.X / scale, overlay.AbsoluteSize.Y / scale
+        local numbers = targetFromRect(left, top, right, bottom, width, height)
+        local function vector(pair)
+            return Vector2.new(pair[1], pair[2])
+        end
+        local function screenPoint(part)
+            if not part then
+                return nil
+            end
+            local point = camera.CFrame:PointToObjectSpace(part.Position)
+            local fractionX, fractionY = projectCameraSpace(point.X, point.Y, point.Z, PREVIEW_FOV, aspect)
+            return fractionX and Vector2.new(fractionX * width, fractionY * height) or nil
+        end
+
+        return {
+            Name = Players.LocalPlayer and Players.LocalPlayer.Name or "Player",
+            DisplayName = defaultName,
+            Health = state.Health.Value * 100,
+            MaxHealth = 100,
+            Distance = settings.distance or 25,
+            Position = vector(numbers.Position), -- the rectangle that holds the avatar (top left and size)
+            Size = vector(numbers.Size),
+            Center = vector(numbers.Center),
+            Top = vector(numbers.Top),
+            Bottom = vector(numbers.Bottom),
+            Origin = vector(numbers.Origin),     -- where a tracer starts
+            Head = screenPoint(avatar:FindFirstChild("Head")),
+            Root = screenPoint(avatar:FindFirstChild("HumanoidRootPart") or avatar:FindFirstChild("Torso") or avatar:FindFirstChild("UpperTorso")),
+            OnScreen = true,
+            Character = avatar,
+            Rig = rigShown,
+            IsPreview = true,
+        }
+    end
+
+    -- A mistake in your ESP is reported once, not on every frame
+    local function runCustom()
+        if not custom or not avatar then
+            return
+        end
+        local target = buildTarget()
+        if not target then
+            return
+        end
+
+        local current = custom.settings
+        if type(current) == "function" then
+            local read, result = pcall(current)
+            current = read and result or {}
+        end
+
+        local ok, err = pcall(custom.definition.Update, custom.object, target, current)
+        if not ok and custom.lastError ~= tostring(err) then
+            custom.lastError = tostring(err)
+            warn("[Sora x Hikaru] your ESP failed in the preview: " .. custom.lastError)
+        end
+        custom.layer.Flush()
     end
 
     local function poll()
@@ -2841,6 +3199,9 @@ local function createAvatarPreview(container, settings, hooks)
             return
         end
         local newState = resolvePreviewState(bindings, Library._config._flags)
+        if custom then
+            newState.Highlight = state.Highlight -- the highlight belongs to your ESP then, not to the flags
+        end
         local signature = previewSignature(newState)
         if signature ~= lastSignature then
             lastSignature = signature
@@ -3004,6 +3365,7 @@ local function createAvatarPreview(container, settings, hooks)
                 poll()
             end
             applyYaw()
+            runCustom()
         end)
     end
 
@@ -3039,6 +3401,9 @@ local function createAvatarPreview(container, settings, hooks)
         applyYaw()
         if state.Box.Enabled or state.Name.Enabled or state.Health.Enabled then
             layoutOverlay()
+        end
+        if custom then
+            runCustom()
         end
 
         pollTimer += delta
@@ -3111,6 +3476,78 @@ local function createAvatarPreview(container, settings, hooks)
         bindings = {}
     end
 
+    -- Runs YOUR ESP in the preview, so the preview looks like what your script really draws. Write the ESP once:
+    --   local ESP = {
+    --       Create = function(env)                         -- once for each target
+    --           local box = env.Drawing.new("Square")      -- env.Drawing: the Drawing library (here: a stand-in)
+    --           local highlight = env.Highlight()          -- env.Highlight(): a Highlight (here: a stand-in)
+    --           return { box = box, highlight = highlight }
+    --       end,
+    --       Update = function(object, target, settings)    -- every frame
+    --           object.box.Position = target.Position      -- target: where the player is on the screen (see below)
+    --           object.box.Size = target.Size
+    --           object.box.Visible = settings.box
+    --       end,
+    --       Remove = function(object) object.box:Remove() end,
+    --   }
+    -- In the game call ESP.Create({ Drawing = Drawing, Highlight = function() return Instance.new("Highlight") end }) for
+    -- each player and ESP.Update with the real position. In the preview: preview:SetESP(ESP, settings), settings being a
+    -- table or a function that returns one (read on every frame, so it can read your flags).
+    -- target: Name, DisplayName, Health, MaxHealth, Distance, Position and Size (the rectangle of the avatar), Center, Top,
+    --         Bottom, Origin (a tracer starts there), Head and Root (Vector2), OnScreen, Character, Rig, IsPreview.
+    -- The box, the name and the health bar of the preview are replaced by what your ESP draws.
+    function preview:SetESP(definition, espSettings)
+        if type(definition) ~= "table" or type(definition.Create) ~= "function" or type(definition.Update) ~= "function" then
+            warn("[Sora x Hikaru] SetESP needs a table with a Create and an Update function")
+            return false
+        end
+        preview:ClearESP()
+
+        local layer = createDrawingLayer(ESPLayer)
+        local highlight = createHighlightShim(function(changes)
+            for key, value in pairs(changes) do
+                state.Highlight[key] = value
+            end
+            lastSignature = nil
+            applyState()
+        end)
+        local env = { Drawing = layer.Drawing, Highlight = function() return highlight end, IsPreview = true, Preview = preview }
+
+        local ok, object = pcall(definition.Create, env)
+        if not ok then
+            layer.Destroy()
+            warn("[Sora x Hikaru] your ESP could not be created in the preview: " .. tostring(object))
+            return false
+        end
+
+        custom = { definition = definition, object = object, settings = espSettings or {}, layer = layer, highlight = highlight }
+        state.Highlight.Enabled = false -- your ESP turns it on
+        lastSignature = nil
+        applyState()
+        runCustom()
+        return true
+    end
+
+    -- Takes your ESP out of the preview; the box, the name and the health bar of the preview come back.
+    function preview:ClearESP()
+        if not custom then
+            return
+        end
+        local old = custom
+        custom = nil
+        if old.definition.Remove then
+            pcall(old.definition.Remove, old.object)
+        end
+        old.layer.Destroy()
+        old.highlight.Destroy()
+        lastSignature = nil
+        applyState()
+    end
+
+    function preview:HasESP()
+        return custom ~= nil
+    end
+
     function preview:SetHighlight(options) merge("Highlight", options) end
     function preview:SetBox(options) merge("Box", options) end
     function preview:SetName(options) merge("Name", options) end
@@ -3159,6 +3596,223 @@ local function createAvatarPreview(container, settings, hooks)
 
     loadAvatar()
     return preview
+end
+
+-- ESP for the game, with the same definition as the preview.
+-- Write your ESP once as { Create(env), Update(object, target, settings), Remove(object) } (see Preview:SetESP), then:
+--   preview:SetESP(ESP, settings)                          the preview runs it on your avatar
+--   local esp = Library.CreateESP(ESP, settings)            the game runs it on every other player
+-- Both give Update the same kind of `target` (where the player is on the screen), worked out with the same code, so the
+-- ESP of the preview and the ESP of the game look the same. When the player is not on the screen, Update is called with
+-- target.OnScreen = false: hide your drawings then.
+
+-- The body of a character as a box turned by the yaw of its root part: the center, the size and the yaw.
+-- Accessories are not counted, like in the preview.
+local function characterBounds(character)
+    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+    if not root then
+        return nil
+    end
+    local _, yaw = root.CFrame:ToOrientation()
+    local upright = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0)
+
+    local minimum, maximum
+    for _, part in ipairs(character:GetChildren()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            local half = part.Size / 2
+            for x = -1, 1, 2 do
+                for y = -1, 1, 2 do
+                    for z = -1, 1, 2 do
+                        local corner = upright:PointToObjectSpace((part.CFrame * CFrame.new(half.X * x, half.Y * y, half.Z * z)).Position)
+                        minimum = minimum and minimum:Min(corner) or corner
+                        maximum = maximum and maximum:Max(corner) or corner
+                    end
+                end
+            end
+        end
+    end
+    if not minimum then
+        return nil
+    end
+    return (upright * CFrame.new((minimum + maximum) / 2)).Position, maximum - minimum, yaw
+end
+
+-- Where a character is on the screen, in the form an ESP gets in Update (positions are screen pixels).
+-- nil when the character is not in front of the camera.
+function Library.GetESPTarget(character)
+    local camera = workspace.CurrentCamera
+    if not camera or not character then
+        return nil
+    end
+    local center, size, yaw = characterBounds(character)
+    if not center then
+        return nil
+    end
+
+    local viewport = camera.ViewportSize
+    local aspect = math.max(viewport.X, 1) / math.max(viewport.Y, 1)
+    local function toCamera(x, y, z)
+        local point = camera.CFrame:PointToObjectSpace(Vector3.new(x, y, z))
+        return point.X, point.Y, point.Z
+    end
+    local left, top, right, bottom = projectBounds(center.X, center.Y, center.Z, size.X, size.Y, math.max(size.Z, 1.3), yaw, toCamera, camera.FieldOfView, aspect)
+    if not left then
+        return nil
+    end
+
+    local numbers = targetFromRect(left, top, right, bottom, viewport.X, viewport.Y)
+    local function vector(pair)
+        return Vector2.new(pair[1], pair[2])
+    end
+    local function screenPoint(part)
+        if not part then
+            return nil
+        end
+        local point = camera.CFrame:PointToObjectSpace(part.Position)
+        local fractionX, fractionY = projectCameraSpace(point.X, point.Y, point.Z, camera.FieldOfView, aspect)
+        return fractionX and Vector2.new(fractionX * viewport.X, fractionY * viewport.Y) or nil
+    end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    return {
+        Name = character.Name,
+        DisplayName = humanoid and humanoid.DisplayName ~= "" and humanoid.DisplayName or character.Name,
+        Health = humanoid and humanoid.Health or 0,
+        MaxHealth = humanoid and humanoid.MaxHealth or 100,
+        Distance = root and (camera.CFrame.Position - root.Position).Magnitude or 0,
+        Position = vector(numbers.Position),
+        Size = vector(numbers.Size),
+        Center = vector(numbers.Center),
+        Top = vector(numbers.Top),
+        Bottom = vector(numbers.Bottom),
+        Origin = vector(numbers.Origin),
+        Head = screenPoint(character:FindFirstChild("Head")),
+        Root = screenPoint(root or character:FindFirstChild("Torso") or character:FindFirstChild("UpperTorso")),
+        OnScreen = right > 0 and left < 1 and bottom > 0 and top < 1,
+        Character = character,
+        IsPreview = false,
+    }
+end
+
+-- Runs an ESP definition on the other players. settings is a table, or a function that returns one (read on every frame).
+-- options: IncludeSelf = true also runs it on your own character.
+-- Returns { SetEnabled(bool), IsEnabled(), Destroy() }.
+function Library.CreateESP(definition, settings, options)
+    if type(definition) ~= "table" or type(definition.Create) ~= "function" or type(definition.Update) ~= "function" then
+        warn("[Sora x Hikaru] CreateESP needs a table with a Create and an Update function")
+        return nil
+    end
+    options = options or {}
+
+    local localPlayer = Players.LocalPlayer
+    local objects = {}   -- [player] = what Create returned
+    local lastError = {} -- [player] = the last error shown, so a mistake is reported once
+    local connections = {}
+    local enabled = true
+    local manager = {}
+
+    local function report(player, message)
+        if lastError[player] ~= message then
+            lastError[player] = message
+            warn("[Sora x Hikaru] your ESP failed for " .. player.Name .. ": " .. message)
+        end
+    end
+
+    local function add(player)
+        if objects[player] or (player == localPlayer and not options.IncludeSelf) then
+            return
+        end
+        local env = {
+            Drawing = (getgenv and getgenv().Drawing) or Drawing,
+            Highlight = function() return Instance.new("Highlight") end,
+            IsPreview = false,
+            Player = player,
+        }
+        local ok, object = pcall(definition.Create, env)
+        if ok then
+            objects[player] = object
+        else
+            report(player, tostring(object))
+        end
+    end
+
+    local function remove(player)
+        local object = objects[player]
+        objects[player] = nil
+        lastError[player] = nil
+        if object and definition.Remove then
+            pcall(definition.Remove, object)
+        end
+    end
+
+    local function current()
+        if type(settings) == "function" then
+            local ok, result = pcall(settings)
+            return ok and result or {}
+        end
+        return settings or {}
+    end
+
+    local function hideAll()
+        for player, object in pairs(objects) do
+            pcall(definition.Update, object, { OnScreen = false, Player = player, Name = player.Name, DisplayName = player.DisplayName, IsPreview = false }, current())
+        end
+    end
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        add(player)
+    end
+    table.insert(connections, Players.PlayerAdded:Connect(add))
+    table.insert(connections, Players.PlayerRemoving:Connect(remove))
+    table.insert(connections, RunService.RenderStepped:Connect(function()
+        if not enabled then
+            return
+        end
+        local values = current()
+        for player, object in pairs(objects) do
+            local target = player.Character and Library.GetESPTarget(player.Character)
+            if target then
+                target.Player = player
+                target.Name = player.Name
+                target.DisplayName = player.DisplayName
+            else
+                target = { OnScreen = false, Player = player, Name = player.Name, DisplayName = player.DisplayName, IsPreview = false }
+            end
+            local ok, err = pcall(definition.Update, object, target, values)
+            if not ok then
+                report(player, tostring(err))
+            end
+        end
+    end))
+
+    -- off: every drawing gets one last Update with OnScreen = false, so your ESP hides them
+    function manager:SetEnabled(state)
+        state = state == true
+        if state == enabled then
+            return
+        end
+        enabled = state
+        if not enabled then
+            hideAll()
+        end
+    end
+
+    function manager:IsEnabled()
+        return enabled
+    end
+
+    function manager:Destroy()
+        for _, connection in ipairs(connections) do
+            connection:Disconnect()
+        end
+        table.clear(connections)
+        for player in pairs(table.clone(objects)) do
+            remove(player)
+        end
+    end
+
+    return manager
 end
 
 --  Notification 
