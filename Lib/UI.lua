@@ -8,7 +8,8 @@ GG.FolderName = GG.FolderName or "SoraHikaru"
 GG.GuiName = GG.GuiName or "SoraHikaru"
 GG.Transparency = GG.Transparency or 0.15
 GG.Watermark = GG.Watermark ~= false
-GG.ToggleKey = GG.ToggleKey or Enum.KeyCode.Insert  -- phím mở/đóng UI
+GG.ToggleKey = GG.ToggleKey or Enum.KeyCode.Insert  -- phím mở/đóng UI: một KeyCode, tên của nó ("RightShift") hoặc danh sách ({ Enum.KeyCode.Insert, Enum.KeyCode.RightShift })
+GG.ToggleKeyRebind = GG.ToggleKeyRebind ~= false     -- true (mặc định): bấm vào tên phím ở thanh bên rồi bấm phím khác để đổi. false: khóa phím
 GG.Animations = GG.Animations ~= false              -- bật/tắt tween
 GG.TextColor = GG.TextColor or nil
 GG.TextSecondaryColor = GG.TextSecondaryColor or nil
@@ -21,6 +22,9 @@ GG.Search = GG.Search ~= false                      -- circle search button in t
 GG.SearchKey = GG.SearchKey or Enum.KeyCode.F       -- Ctrl + this key opens the search
 GG.Themes = GG.Themes or nil                       -- custom themes: { Ocean = { Base = "Dark", Accent = Color3... } }
 GG.Version = GG.Version or "v2.0"                   -- shown in the sidebar info card
+GG.InfoText = GG.InfoText or "Have a good day! ♡"   -- the line under the title of the info card
+GG.InfoLink = GG.InfoLink or nil                    -- a link (a Discord invite...): shown in that line instead of InfoText
+GG.InfoCopyLink = GG.InfoCopyLink == true           -- true: clicking the info card copies the link (or the text). Off unless true
 GG.NotificationSoundId = GG.NotificationSoundId or nil  -- "rbxassetid://..." played by the notification "Sound" option of a module
 GG.NotifyMode = GG.NotifyMode or nil                -- "new" (default), "old" or "dynamic"; nil = use the saved choice
 GG.DynamicIslandUrls = GG.DynamicIslandUrls or nil   -- { Dark = "...Lib/d.lua", Light = "...Lib/n.lua" }: where the Dynamic Island modules load from; nil = the SoraxHikaru repository
@@ -2012,6 +2016,100 @@ function Library.OpenCommandPalette()
 end
 
 function Library.CloseCommandPalette() end
+
+-- The key that opens and closes the window, and the line of the info card.
+-- GG.ToggleKey: a KeyCode, its name ("RightShift") or a list of them ({ Enum.KeyCode.Insert, Enum.KeyCode.RightShift }, any
+-- of them works). With GG.ToggleKeyRebind (on unless you set it to false) you click the key in the sidebar and press another
+-- one; the choice is saved. Library.SetToggleKey does the same from code.
+
+-- A KeyCode, its name, or a list of them -> a list of KeyCodes. nil when there is no key in it.
+local function normalizeToggleKeys(value)
+    local keys = {}
+    local function add(item)
+        local key = item
+        if type(item) == "string" then
+            local ok, found = pcall(function()
+                return Enum.KeyCode[item]
+            end)
+            key = ok and found or nil
+        end
+        if typeof(key) == "EnumItem" and key.EnumType == Enum.KeyCode and key ~= Enum.KeyCode.Unknown and not table.find(keys, key) then
+            table.insert(keys, key)
+        end
+    end
+
+    if type(value) == "table" and typeof(value) ~= "EnumItem" then
+        for _, item in ipairs(value) do
+            add(item)
+        end
+    else
+        add(value)
+    end
+    return #keys > 0 and keys or nil
+end
+
+-- What the key shown in the sidebar says: the first key, and how many more work
+local function toggleKeysLabel(keys)
+    local label = keys[1].Name
+    if #keys > 1 then
+        label = label .. " +" .. (#keys - 1)
+    end
+    return label
+end
+
+-- "https://discord.gg/abc/" -> "discord.gg/abc" (what the info card shows for a link)
+local function linkDisplayText(link)
+    local text = string.gsub(tostring(link), "^https?://", "")
+    text = string.gsub(text, "/$", "")
+    return text
+end
+
+-- The saved choice wins when rebinding is allowed; otherwise (or without a saved one) GG.ToggleKey
+local function loadToggleKeys()
+    if GG.ToggleKeyRebind then
+        local saved = normalizeToggleKeys(Library._config._library.toggle_key)
+        if saved then
+            return saved
+        end
+    end
+    return normalizeToggleKeys(GG.ToggleKey) or { Enum.KeyCode.Insert }
+end
+Library._toggle_keys = loadToggleKeys()
+
+function Library.GetToggleKey()
+    return Library._toggle_keys[1]
+end
+
+function Library.GetToggleKeys()
+    return table.clone(Library._toggle_keys)
+end
+
+function Library.IsToggleKey(keyCode)
+    return table.find(Library._toggle_keys, keyCode) ~= nil
+end
+
+-- Library.SetToggleKey(Enum.KeyCode.RightShift), Library.SetToggleKey("RightShift") or a list of them.
+-- Saves the choice. Returns false when there is no key in the value.
+function Library.SetToggleKey(value)
+    local keys = normalizeToggleKeys(value)
+    if not keys then
+        warn("[Sora x Hikaru] SetToggleKey needs a KeyCode, its name or a list of them")
+        return false
+    end
+    Library._toggle_keys = keys
+
+    local names = {}
+    for index, key in ipairs(keys) do
+        names[index] = key.Name
+    end
+    Library._config._library.toggle_key = #names == 1 and names[1] or names
+    Config:save(game.GameId, Library._config)
+
+    if Library._on_toggle_key then
+        Library._on_toggle_key() -- the window shows the new key
+    end
+    return true
+end
 
 -- ESP drawing for the preview: a stand-in for the Drawing library (Square, Line, Text, Circle) that draws with Frames and
 -- labels, and a stand-in for Highlight. It lets the preview run YOUR ESP: write the ESP once as
@@ -4763,6 +4861,13 @@ function Library:create_ui()
     ---------------------------------------------------------------
     -- Info card (bottom-left of the sidebar)
     ---------------------------------------------------------------
+    -- The line under the title: GG.InfoText, or GG.InfoLink (without https://) when there is one
+    local infoText = GG.InfoText
+    local infoLink = (type(GG.InfoLink) == 'string' and GG.InfoLink ~= '') and GG.InfoLink or nil
+    local function infoLine()
+        return infoLink and linkDisplayText(infoLink) or infoText
+    end
+
     local InfoCard = mk('Frame', {
         Name = 'InfoCard',
         Position = UDim2.fromOffset(10, 397),
@@ -4816,19 +4921,91 @@ function Library:create_ui()
         Font = Enum.Font.Gotham,
         TextSize = 9,
         TextColor3 = CurrentTheme.TextSecondary,
-        Text = 'Have a good day! ♡',
+        Text = infoLine(),
         TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd,
     }, InfoCard)
 
+    -- GG.InfoCopyLink = true: the card is a button that copies the link (or the text). While the mouse is over it, it says
+    -- so; after a click it says "Copied!" for a moment.
+    local copyToken = 0
+    local function showInfoLine()
+        InfoSub.Text = infoLine()
+        InfoSub.TextColor3 = CurrentTheme.TextSecondary
+    end
+
+    if GG.InfoCopyLink then
+        local InfoButton = mk('TextButton', {
+            Name = 'InfoButton',
+            Text = '',
+            AutoButtonColor = false,
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = 3,
+        }, InfoCard)
+
+        InfoButton.MouseEnter:Connect(function()
+            InfoStroke.Color = CurrentTheme.Accent
+            if copyToken == 0 then
+                InfoSub.Text = 'Click to copy'
+                InfoSub.TextColor3 = CurrentTheme.Accent
+            end
+        end)
+        InfoButton.MouseLeave:Connect(function()
+            InfoStroke.Color = CurrentTheme.Stroke
+            if copyToken == 0 then
+                showInfoLine()
+            end
+        end)
+        InfoButton.MouseButton1Click:Connect(function()
+            local content = infoLink or infoText
+            if not setclipboard then
+                Library.Notify.Info('Copy', 'This executor cannot copy. ' .. content, 6)
+                return
+            end
+            setclipboard(content)
+
+            copyToken += 1
+            local token = copyToken
+            InfoSub.Text = 'Copied!'
+            InfoSub.TextColor3 = CurrentTheme.Accent
+            task.delay(1.5, function()
+                if copyToken == token then
+                    copyToken = 0
+                    showInfoLine()
+                end
+            end)
+        end)
+    end
+
+    -- Library.SetInfo(text, link) changes the line (link is optional; nil keeps the current one, false removes it)
+    function Library.SetInfo(text, link)
+        if text ~= nil then
+            infoText = tostring(text)
+        end
+        if link == false then
+            infoLink = nil
+        elseif type(link) == 'string' and link ~= '' then
+            infoLink = link
+        end
+        if copyToken == 0 then
+            showInfoLine()
+        end
+    end
+
     ---------------------------------------------------------------
     -- Key hint: [*] [Insert] to toggle UI
     ---------------------------------------------------------------
-    local toggleKeyName = (typeof(GG.ToggleKey) == 'EnumItem' and GG.ToggleKey.Name) or tostring(GG.ToggleKey or 'Insert')
-    local keyWidth = TextService:GetTextSize(toggleKeyName, 10, Enum.Font.GothamMedium, Vector2.new(1000, 100)).X + 14
+    local KEY_CHIP_X = 36
+    local function keyChipWidth(text)
+        return TextService:GetTextSize(text, 10, Enum.Font.GothamMedium, Vector2.new(1000, 100)).X + 14
+    end
+    local rebindable = GG.ToggleKeyRebind == true
+    local toggleKeyName = toggleKeysLabel(Library._toggle_keys)
+    local keyWidth = keyChipWidth(toggleKeyName)
 
-    local function makeChip(text, x, width)
-        local chip = mk('TextLabel', {
+    local function makeChip(text, x, width, clickable)
+        local properties = {
             Name = 'KeyChip',
             Text = text,
             Font = Enum.Font.GothamMedium,
@@ -4838,13 +5015,17 @@ function Library:create_ui()
             Position = UDim2.fromOffset(x, 452),
             Size = UDim2.fromOffset(width, 18),
             BorderSizePixel = 0,
-        }, Handler)
+        }
+        if clickable then
+            properties.AutoButtonColor = false
+        end
+        local chip = mk(clickable and 'TextButton' or 'TextLabel', properties, Handler)
         mk('UICorner', { CornerRadius = UDim.new(0, 5) }, chip)
         return chip
     end
 
     local StarChip = makeChip('*', 14, 18)
-    local KeyChip = makeChip(toggleKeyName, 36, keyWidth)
+    local KeyChip = makeChip(toggleKeyName, KEY_CHIP_X, keyWidth, rebindable)
     local HintLabel = mk('TextLabel', {
         Name = 'KeyHint',
         Text = 'to toggle UI',
@@ -4852,11 +5033,100 @@ function Library:create_ui()
         TextSize = 11,
         TextColor3 = CurrentTheme.TextSecondary,
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(36 + keyWidth + 6, 452),
+        Position = UDim2.fromOffset(KEY_CHIP_X + keyWidth + 6, 452),
         Size = UDim2.fromOffset(60, 18),
         TextXAlignment = Enum.TextXAlignment.Left,
     }, Handler)
 
+    -- The text of the key chip, and the hint after it, follow the key that is chosen
+    local function refreshKeyChip(text)
+        local width = keyChipWidth(text)
+        KeyChip.Text = text
+        KeyChip.Size = UDim2.fromOffset(width, 18)
+        HintLabel.Position = UDim2.fromOffset(KEY_CHIP_X + width + 6, 452)
+    end
+
+    Library._on_toggle_key = function()
+        refreshKeyChip(toggleKeysLabel(Library._toggle_keys))
+    end
+    -- (the cleanup of this is in the handler of scale-and-drag.lua that runs when the window is removed: self._ui does not
+    -- exist yet at this point, so self:removed cannot be used here)
+
+    -- GG.ToggleKeyRebind: click the key, press another one. Escape (or a click anywhere else) cancels, and so do 8 seconds
+    -- without a key.
+    if rebindable then
+        local capturing = false
+        local captureToken = 0
+
+        local function stopCapture()
+            if not capturing then
+                return
+            end
+            capturing = false
+            captureToken += 1
+            Library._capturing_toggle_key = false
+            -- the key that ends the capture reaches the other listeners too: it must not toggle the window as well
+            Library._toggle_key_block = os.clock() + 0.3
+            Connections:disconnect('toggle_key_capture')
+            KeyChip.TextColor3 = CurrentTheme.TextPrimary
+            refreshKeyChip(toggleKeysLabel(Library._toggle_keys))
+        end
+
+        local function startCapture()
+            if capturing then
+                stopCapture()
+                return
+            end
+            capturing = true
+            captureToken += 1
+            local token = captureToken
+            Library._capturing_toggle_key = true
+            KeyChip.TextColor3 = CurrentTheme.Accent
+            refreshKeyChip('Press a key...')
+
+            Connections['toggle_key_capture'] = UserInputService.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                    local corner, size = KeyChip.AbsolutePosition, KeyChip.AbsoluteSize
+                    local onChip = input.Position.X >= corner.X and input.Position.X <= corner.X + size.X
+                        and input.Position.Y >= corner.Y and input.Position.Y <= corner.Y + size.Y
+                    if not onChip then
+                        stopCapture()
+                    end
+                    return
+                end
+                if input.UserInputType ~= Enum.UserInputType.Keyboard or input.KeyCode == Enum.KeyCode.Unknown then
+                    return
+                end
+                if input.KeyCode == Enum.KeyCode.Escape then
+                    stopCapture()
+                    return
+                end
+
+                local key = input.KeyCode
+                stopCapture()
+                Library.SetToggleKey(key)
+                Library.Notify.Info('Toggle key', 'Press ' .. key.Name .. ' to show or hide the window', 3)
+            end)
+
+            task.delay(8, function()
+                if capturing and captureToken == token then
+                    stopCapture()
+                end
+            end)
+        end
+
+        KeyChip.MouseButton1Click:Connect(startCapture)
+        KeyChip.MouseEnter:Connect(function()
+            if not capturing then
+                KeyChip.TextColor3 = CurrentTheme.Accent
+            end
+        end)
+        KeyChip.MouseLeave:Connect(function()
+            if not capturing then
+                KeyChip.TextColor3 = CurrentTheme.TextPrimary
+            end
+        end)
+    end
     ---------------------------------------------------------------
     -- "Show watermark" pill (bottom-right of the window)
     ---------------------------------------------------------------
@@ -5020,6 +5290,8 @@ function Library:create_ui()
         end
         Notify.ResetDynamic()
         Library.DestroyArrayList()
+        Library._on_toggle_key = nil
+        Library._capturing_toggle_key = false
     end)
 
     ---------------------------------------------------------------
@@ -11416,11 +11688,11 @@ function Library:create_ui()
     end
 
     Connections['library_visiblity'] = UserInputService.InputBegan:Connect(function(input: InputObject, process: boolean)
-        local toggleKey = GG.ToggleKey or Enum.KeyCode.Insert
-        if typeof(toggleKey) == "string" then
-            toggleKey = Enum.KeyCode[toggleKey] or Enum.KeyCode.Insert
+        -- not while you choose a new key, and not while you type in a box (RightShift is a key you type with)
+        if Library._capturing_toggle_key or os.clock() < (Library._toggle_key_block or 0) or UserInputService:GetFocusedTextBox() then
+            return
         end
-        if input.KeyCode ~= toggleKey then
+        if not Library.IsToggleKey(input.KeyCode) then
             return
         end
 
