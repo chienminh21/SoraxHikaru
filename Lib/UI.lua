@@ -11165,10 +11165,12 @@ function Library:create_ui()
 
                 -- Start from the saved color (stored as {R,G,B}), otherwise the default
                 local current = settings.default or Color3.fromRGB(99, 102, 241)
+                local restored = false
                 if Library:flag_type(settings.flag, "table") then
                     local saved = Library._config._flags[settings.flag]
                     if saved and saved.R then
                         current = Color3.new(saved.R, saved.G, saved.B)
+                        restored = true
                     end
                 end
 
@@ -11500,6 +11502,16 @@ function Library:create_ui()
                     end
                     ColorManager:Set(color, savedAlpha)
                 end, false)
+
+                -- A saved color is given to the callback when the picker is made, like the other controls do with their saved
+                -- value. Without it the script keeps its own default (red) while the picker shows the saved color (green).
+                -- It runs once the script has finished loading (task.defer), so the callback may use variables that are
+                -- declared after the picker.
+                if restored and settings.callback then
+                    task.defer(function()
+                        settings.callback(current, alpha)
+                    end)
+                end
 
                 return ColorManager
             end
