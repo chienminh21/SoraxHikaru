@@ -19,9 +19,15 @@ getgenv().GG = {
     UIName = "Sora x Hikaru",
     Version = "v1.0",
 
+    -- The info card at the bottom left of the sidebar
+    InfoText = "Have a good day! ♡",                 -- the line under the title
+    InfoLink = "https://discord.gg/yourserver",       -- optional: a link (Discord invite...), shown instead of InfoText
+    InfoCopyLink = true,                              -- true: clicking the card copies the link (off unless true)
+
     Theme = "PureBlack",
 
-    ToggleKey = Enum.KeyCode.Insert,
+    ToggleKey = Enum.KeyCode.Insert,    -- a KeyCode, its name ("RightShift") or a list: { Enum.KeyCode.Insert, Enum.KeyCode.RightShift }
+    ToggleKeyRebind = true,             -- true (default): click the key in the sidebar and press another one. false: locked
     NotifyMode = "new",                 -- "new" | "old" | "dynamic" (Dynamic Island: d.lua for dark themes, n.lua for light)
 
     Search = true,
@@ -629,6 +635,8 @@ ColorPickers:create_colorpicker({
 
 local Esp = Window:create_tab("ESP", "eye")
 
+local esp -- the ESP of the game (made further down)
+
 local EspModule = Esp:create_module({
     title = "Player ESP",
     description = "With a live preview of your avatar",
@@ -636,7 +644,9 @@ local EspModule = Esp:create_module({
     section = "left",
 
     callback = function(state)
-        print("Player ESP:", state)
+        if esp then
+            esp:SetEnabled(state)
+        end
     end,
 })
 
@@ -644,7 +654,7 @@ EspModule:create_checkbox({ title = "Highlight", flag = "esp_highlight", callbac
 EspModule:create_checkbox({ title = "Box", flag = "esp_box", callback = function(state) end })
 EspModule:create_checkbox({ title = "Name", flag = "esp_name", callback = function(state) end })
 EspModule:create_checkbox({ title = "Health Bar", flag = "esp_health", callback = function(state) end })
-EspModule:create_checkbox({ title = "Health Number", flag = "esp_health_text", callback = function(state) end })
+EspModule:create_checkbox({ title = "Tracer", flag = "esp_tracer", callback = function(state) end })
 
 EspModule:create_slider({
     title = "Health (preview)",
@@ -659,12 +669,134 @@ EspModule:create_slider({
     callback = function(value) end,
 })
 
--- The preview is a big panel for the right column of the tab: your avatar, looking at you, in a framed box.
--- It loads the avatar of your account (or a copy of your character) and works only while this tab is open. Drag the
--- avatar to turn it, or pass rotate = true to make it turn by itself.
+-- The ESP is written ONCE, and the same code runs in the game and in the preview, so the preview looks like the ESP
+-- your script really draws.   { Create(env), Update(object, target, settings), Remove(object) }
+--   env.Drawing   the real Drawing library in the game, a stand-in in the preview (Square, Line, Text, Circle)
+--   env.Highlight a function: Instance.new("Highlight") in the game, a stand-in in the preview
+--   target        where the player is on the screen: Position and Size (the rectangle), Top, Bottom, Center, Origin
+--                 (where a tracer starts), Head, Root, Name, DisplayName, Health, MaxHealth, Distance, OnScreen, Character
+local function flagColor(flag, default)
+    local value = flags[flag]
+    if type(value) == "table" and value.R then
+        return Color3.new(value.R, value.G, value.B), value.A or 1
+    end
+    return default, 1
+end
+
+local ESP = {}
+
+function ESP.Create(env)
+    local drawing = env.Drawing
+    local object = {
+        boxFill = drawing.new("Square"),
+        boxOutline = drawing.new("Square"),
+        box = drawing.new("Square"),
+        name = drawing.new("Text"),
+        healthBack = drawing.new("Square"),
+        health = drawing.new("Square"),
+        tracer = drawing.new("Line"),
+        highlight = env.Highlight(),
+    }
+    object.boxFill.Filled = true
+    object.boxOutline.Color = Color3.new(0, 0, 0)
+    object.boxOutline.Thickness = 3
+    object.boxOutline.ZIndex = 1
+    object.box.Thickness = 1
+    object.box.ZIndex = 2
+    object.name.Center = true
+    object.name.Outline = true
+    object.name.Size = 13
+    object.healthBack.Filled = true
+    object.healthBack.Color = Color3.new(0, 0, 0)
+    object.health.Filled = true
+    object.health.ZIndex = 2
+    object.highlight.Parent = gethui and gethui() or game:GetService("CoreGui")
+    return object
+end
+
+function ESP.Update(object, target, settings)
+    local shown = target.OnScreen
+    local boxOn = shown and settings.box
+    local fill = boxOn and settings.boxFillOn
+
+    object.box.Visible = boxOn
+    object.boxOutline.Visible = boxOn
+    object.boxFill.Visible = fill
+    object.name.Visible = shown and settings.name
+    object.healthBack.Visible = shown and settings.health
+    object.health.Visible = shown and settings.health
+    object.tracer.Visible = shown and settings.tracer
+    object.highlight.Enabled = shown and settings.highlight
+    if not shown then
+        return
+    end
+
+    object.box.Position, object.box.Size, object.box.Color = target.Position, target.Size, settings.boxColor
+    object.boxOutline.Position, object.boxOutline.Size = target.Position, target.Size
+    object.boxFill.Position, object.boxFill.Size = target.Position, target.Size
+    object.boxFill.Color, object.boxFill.Transparency = settings.boxFillColor, settings.boxFillAlpha
+
+    object.name.Text = target.DisplayName
+    object.name.Color = settings.boxColor
+    object.name.Position = target.Top - Vector2.new(0, 17)
+
+    local ratio = math.clamp(target.Health / target.MaxHealth, 0, 1)
+    object.healthBack.Position = target.Position - Vector2.new(7, 1)
+    object.healthBack.Size = Vector2.new(4, target.Size.Y + 2)
+    object.health.Position = Vector2.new(target.Position.X - 6, target.Position.Y + target.Size.Y * (1 - ratio))
+    object.health.Size = Vector2.new(2, target.Size.Y * ratio)
+    object.health.Color = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 230, 110), ratio)
+
+    object.tracer.From, object.tracer.To, object.tracer.Color = target.Origin, target.Bottom, settings.boxColor
+
+    object.highlight.Adornee = target.Character -- (ignored in the preview)
+    object.highlight.FillColor = settings.highlightFill
+    object.highlight.FillTransparency = 1 - settings.highlightFillAlpha
+    object.highlight.OutlineColor = settings.highlightOutline
+end
+
+function ESP.Remove(object)
+    for _, drawn in pairs(object) do
+        if typeof(drawn) == "Instance" then
+            drawn:Destroy()
+        else
+            drawn:Remove()
+        end
+    end
+end
+
+-- The settings are read on every frame, so they follow the controls (the flags of the controls below).
+local function espSettings()
+    local boxColor = flagColor("esp_box_color", Color3.new(1, 1, 1))
+    local boxFillColor, boxFillAlpha = flagColor("esp_box_fill", Color3.new(1, 1, 1))
+    local highlightFill, highlightFillAlpha = flagColor("esp_fill", Color3.fromRGB(255, 70, 70))
+    return {
+        box = flags.esp_box == true,
+        boxColor = boxColor,
+        boxFillOn = flags.esp_box == true and flags.esp_box_fill ~= nil,
+        boxFillColor = boxFillColor,
+        boxFillAlpha = boxFillAlpha * 0.5,
+        name = flags.esp_name == true,
+        health = flags.esp_health == true,
+        tracer = flags.esp_tracer == true,
+        highlight = flags.esp_highlight == true,
+        highlightFill = highlightFill,
+        highlightFillAlpha = highlightFillAlpha,
+        highlightOutline = flagColor("esp_outline", Color3.new(1, 1, 1)),
+    }
+end
+
+-- The game: the same ESP on every other player (needs the Drawing library of your executor).
+-- It follows the toggle of the module, so it is only drawn while "Player ESP" is on.
+esp = Library.CreateESP(ESP, espSettings)
+if esp then
+    esp:SetEnabled(flags.esp_module == true) -- the module may have been saved as on
+end
+
+-- The preview: a big panel for the right column of the tab, with your avatar looking at you in a framed box.
+-- It works only while this tab is open. Drag the avatar to turn it, or pass rotate = true to make it turn by itself.
 -- rig: "R6", "R15" or "Auto" (the rig of the character you play). The R6 / R15 buttons in its corner switch it and the
 -- lit one is the avatar on screen. With a flag, the rig you pick is saved.
--- (Module:create_preview makes a small preview inside a module instead.)
 local preview = Esp:create_preview_panel({
     title = "ESP Preview",
     section = "right",
@@ -673,29 +805,13 @@ local preview = Esp:create_preview_panel({
     flag = "esp_preview_rig",
 })
 
--- Bind: the preview reads these flags by itself, so no callback is needed. Change a value, the preview follows.
---   boolean flags:   Highlight, Box, Name, Health
---   color flags:     HighlightFill, HighlightOutline, BoxColor, NameColor (an alpha bar sets the transparency)
---   number flags:    HighlightFillTransparency, HighlightOutlineTransparency, HealthValue
---                    written "flag" (0 to 1) or { Flag = "flag", Max = 100 } (divided by Max)
-preview:Bind({
-    Highlight = "esp_highlight",
-    HighlightFill = "esp_fill",
-    HighlightOutline = "esp_outline",
-    Box = "esp_box",
-    BoxColor = "esp_box_color",
-    BoxStyle = "esp_box_style",              -- a dropdown with the options "Full" and "Corner"
-    BoxFill = "esp_box_fill",                -- the box is filled with this color (its alpha is the transparency)
-    Name = "esp_name",
-    Health = "esp_health",
-    HealthText = "esp_health_text",          -- the number next to the health bar
-    HealthValue = { Flag = "esp_health_value", Max = 100 },
-})
--- Without flags: preview:SetHighlight({ Enabled = true, FillColor = Color3.fromRGB(255, 0, 0), FillTransparency = 0.5,
---                                       OutlineColor = Color3.new(1, 1, 1), OutlineTransparency = 0 })
---                preview:SetBox({ Enabled = true, Color = Color3.new(1, 1, 1) })   preview:SetName({ Enabled = true })
---                preview:SetHealth({ Enabled = true, Value = 0.6 })   preview:SetRotation(false)   preview:Refresh()
---                preview:SetRig("R6")   preview:GetRig()   -- "R6" or "R15"
+-- SetESP runs YOUR ESP in the preview. Nothing else to write: no second drawing code for the preview.
+preview:SetESP(ESP, espSettings)
+
+-- Without an ESP of your own, Bind makes the preview draw a box, a name and a health bar by itself from your flags:
+--   preview:Bind({ Highlight = "esp_highlight", HighlightFill = "esp_fill", Box = "esp_box", BoxStyle = "esp_box_style", ... })
+-- (see the notes of Preview:Bind). Other things you can call: preview:SetRotation(false), preview:SetRig("R6"),
+-- preview:GetRig(), preview:Refresh(), preview:ClearESP().
 
 -- color pickers last: they open downwards
 EspModule:create_colorpicker({
@@ -738,20 +854,7 @@ EspModule:create_colorpicker({
     callback = function(color, alpha) end,
 })
 
--- the dropdown is last: it opens downwards
-EspModule:create_dropdown({
-    title = "Box Style",
-    flag = "esp_box_style",
 
-    options = {
-        "Full",
-        "Corner",
-    },
-
-    maximum_options = 2,
-
-    callback = function(style) end,
-})
 
 -- Themes tab
 
