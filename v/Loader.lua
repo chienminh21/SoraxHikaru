@@ -4,7 +4,8 @@ local BASE = "https://raw.githubusercontent.com/chienminh21/SoraxHikaru/main/"
 
 local Games = {
     [137826330724902] = "g/LSSK.lua", 
-    [128001665358186] = "g/SK.lua", 
+    [128001665358186] = "g/SK.lua",
+    [155615604] = "g/PL.lua",
 }
 
 local function fetch(path)
