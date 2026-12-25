@@ -7406,7 +7406,9 @@ function Library:create_ui()
             Position = UDim2.new(0.5, 0, 0.5, 0),
             Size = UDim2.new(0, 300, 0, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundColor3 = T.ModuleBackground,
+            -- the color and the transparency of the window, so the panel looks like a part of it (you see the window through it)
+            BackgroundColor3 = T.Background,
+            BackgroundTransparency = Container.BackgroundTransparency,
             BorderSizePixel = 0,
             ClipsDescendants = true,
             ZIndex = 101,
